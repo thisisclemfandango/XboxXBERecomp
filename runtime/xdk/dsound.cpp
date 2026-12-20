@@ -13,6 +13,7 @@
 #include "audio/audio.h"
 #include "xbe/xbe.h"
 #include "xdk/dsound.h"
+#include "xdk/dsound_place.h"
 #include "xdk/hle.h"
 #include "xdk/dsp_image.h"
 #include "xdk/layout.h"
@@ -517,27 +518,25 @@ float Attenuation(const Voice& v, float dist) {
     return from + (v.curve[i] - from) * (at - i);
 }
 
-// DS3DVOICEDATA dwords: mB levels, pitch, I3DL2 levels and degrees
+// DS3DVOICEDATA dwords used by GetVoiceProperties
 constexpr uint32_t kDataDistance = 1;
 constexpr uint32_t kDataCone = 2;
-constexpr uint32_t kDataFront = 5;
-constexpr uint32_t kDataCentre = 6;
 constexpr uint32_t kDataDirect = 7;
 constexpr uint32_t kDataRoom = 8;
 constexpr uint32_t kDataPitch = 9;
-constexpr uint32_t kDataAzimuth = 10;
-constexpr uint32_t kDataElevation = 11;
 
-// the title's 3D pass already did distance, cone and the centre share
+// the title's 3D pass already did distance, cone, front, back, centre and direct
 Place DataPlace(const Voice& v) {
+    dsound_place::Levels lv = dsound_place::FromVoiceData(v.voice_data, audio::IsSurround());
     Place at;
-    at.on = true;
-    at.att = Db(int32_t(v.voice_data[kDataDistance])) * Db(int32_t(v.voice_data[kDataCone]));
-    at.front = Db(int32_t(v.voice_data[kDataFront]));
-    at.centre = Db(int32_t(v.voice_data[kDataCentre]));
-    at.azimuth = std::bit_cast<float>(v.voice_data[kDataAzimuth]);
-    at.elevation = std::bit_cast<float>(v.voice_data[kDataElevation]);
-    at.room = Db(int32_t(v.voice_data[kDataRoom]));
+    at.on = lv.on;
+    at.att = lv.att;
+    at.front = lv.front;
+    at.back = lv.back;
+    at.centre = lv.centre;
+    at.room = lv.room;
+    at.azimuth = lv.azimuth;
+    at.elevation = lv.elevation;
     return at;
 }
 
@@ -1416,6 +1415,7 @@ BUFFER(Set3DVoiceData, 2) {
 }
 BUFFER(Use3DVoiceData, 2) {
     v.use_data = a[1] != 0;
+    LOG_FIRST(8, "dsound: Use3DVoiceData on=%d 3d=%d stream=0", v.use_data ? 1 : 0, v.is3d ? 1 : 0);
     return 0;
 }
 BUFFER(SetPitch, 2) {
@@ -1579,6 +1579,7 @@ STREAM(Set3DVoiceData, 2) {
 }
 STREAM(Use3DVoiceData, 2) {
     v.use_data = a[1] != 0;
+    LOG_FIRST(8, "dsound: Use3DVoiceData on=%d 3d=%d stream=1", v.use_data ? 1 : 0, v.is3d ? 1 : 0);
     return 0;
 }
 STREAM(SetPitch, 2) {
