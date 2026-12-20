@@ -3,8 +3,10 @@
 // in image order on 32 sample frames; a mix bin b is X memory 0x1400 + b * 0x20 to read and 0xC00 + b * 0x20 to
 // write, the same storage. Effects are recognised by their decrypted code, the same in every 5849 image seen (HL2,
 // Double Agent, Black, 007): gain, mixer, filter, I3DL2 reverb and crosstalk are reproduced, others are left out
-// and logged with their full state and decrypted code.
+// and logged with their full state and decrypted code. MechAssault 2's cascade, delay, and downsample
+// are reproduced from their measured stores.
 #include "xdk/dsp_image.h"
+#include "xdk/dsp_fx.h"
 
 #include <algorithm>
 #include <array>
@@ -77,7 +79,7 @@ void Decrypt(const uint8_t* key, uint8_t* data, size_t n) {
     }
 }
 
-enum class Kind { None, Gain, Mixer, Filter, Reverb, Crosstalk };
+enum class Kind { None, Gain, Mixer, Filter, Reverb, Crosstalk, Cascade, Delay, Downsample };
 
 // FNV-1a of the decrypted code with word 1, the effect's state address, left out
 uint64_t CodeHash(const std::vector<uint8_t>& code) {
@@ -96,6 +98,9 @@ Kind KindOf(uint64_t hash) {
         case 0xA8ACC4A41FE77751ull: return Kind::Filter;     // 48 words
         case 0x13CF05D0E014E22Eull: return Kind::Reverb;     // 1211 words
         case 0xF1E0A321578CFED9ull: return Kind::Crosstalk;  // 116 words
+        case 0xA6C32F24B03C5008ull: return Kind::Cascade;    // 85 words, two biquads
+        case 0x34177EB21606CB3Cull: return Kind::Delay;      // 78 words, feed-forward echo
+        case 0x205DF40F9FE0159Bull: return Kind::Downsample; // 124 words, one sample in six
         default: return Kind::None;
     }
 }
@@ -330,6 +335,9 @@ struct Effect {
     Crosstalk crosstalk[2];  // its two pairs
     std::optional<Reverb> reverb;
     Biquad biquad;
+    dspfx::Cascade cascade;
+    dspfx::Delay delay;
+    dspfx::Downsample downsample;
 };
 
 std::vector<Effect> g_effects;
@@ -409,6 +417,65 @@ void RunCrosstalk(Effect& e, uint32_t n) {
     }
 }
 
+int32_t ToWord(float x) {
+    int32_t w = int32_t(std::lrint(std::clamp(x, -1.0f, 1.0f) * 8388608.0f));
+    return dspfx::Sat24(w);
+}
+float FromWord(int32_t w) { return float(w) / 8388608.0f; }
+
+void Words(const Buffer& in, int32_t* out, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) out[i] = ToWord(in[i]);
+}
+void Floats(const int32_t* in, Buffer& out, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) out[i] = FromWord(in[i]);
+}
+
+int32_t SignedWord(const Effect& e, uint32_t i) {
+    uint32_t w = Word(e, i);
+    return int32_t(w & 0x800000 ? w | 0xFF000000u : w);
+}
+
+// input word 5, output word 6, coefficients words 8..17. The first run replaces word 7 with 0x370000.
+void RunCascade(Effect& e, uint32_t n) {
+    const Buffer& in = Pointer(e, 0);
+    Buffer& out = Pointer(e, 1);
+    bool add = Word(e, kFlags) & kAddToOutput;
+    int32_t c[10];
+    for (uint32_t k = 0; k < 10; k++) c[k] = SignedWord(e, 8 + k);
+    int32_t src[kFrame], dst[kFrame];
+    Words(in, src, n);
+    Words(out, dst, n);
+    e.cascade.Run(src, dst, n, c, add);
+    Floats(dst, out, n);
+}
+
+// input word 5, output word 7, length word 3, gain word 8, delay word 9
+void RunDelay(Effect& e, uint32_t n) {
+    const Buffer& in = Pointer(e, 0);
+    Buffer& out = Pointer(e, 2);
+    bool add = Word(e, kFlags) & kAddToOutput;
+    e.delay.Reset(Word(e, 3));
+    int32_t src[kFrame], dst[kFrame];
+    Words(in, src, n);
+    Words(out, dst, n);
+    e.delay.Run(src, dst, n, Word(e, 9), SignedWord(e, 8), add);
+    Floats(dst, out, n);
+}
+
+// input word 5, output word 6, period word 7, gain word 8. The kept samples are packed at the front
+// of the output. The encoder port those samples were written for is not on the host.
+void RunDownsample(Effect& e, uint32_t n) {
+    const Buffer& in = Pointer(e, 0);
+    Buffer& out = Pointer(e, 1);
+    bool add = Word(e, kFlags) & kAddToOutput;
+    int32_t src[kFrame], dst[kFrame] = {};
+    Words(in, src, n);
+    Words(out, dst, n);
+    uint32_t wrote = e.downsample.Run(src, dst, n, Word(e, 7), SignedWord(e, 8), add);
+    for (uint32_t i = wrote; i < n; i++) dst[i] = 0;
+    Floats(dst, out, n);
+}
+
 void RunEffect(Effect& e, uint32_t n) {
     switch (e.kind) {
         case Kind::Gain: RunGain(e, n); break;
@@ -416,6 +483,9 @@ void RunEffect(Effect& e, uint32_t n) {
         case Kind::Filter: RunFilter(e, n); break;
         case Kind::Reverb: RunReverb(e, n); break;
         case Kind::Crosstalk: RunCrosstalk(e, n); break;
+        case Kind::Cascade: RunCascade(e, n); break;
+        case Kind::Delay: RunDelay(e, n); break;
+        case Kind::Downsample: RunDownsample(e, n); break;
         case Kind::None: break;
     }
 }
@@ -427,6 +497,9 @@ const char* KindName(Kind k) {
         case Kind::Filter: return "filter";
         case Kind::Reverb: return "reverb";
         case Kind::Crosstalk: return "crosstalk";
+        case Kind::Cascade: return "cascade";
+        case Kind::Delay: return "delay";
+        case Kind::Downsample: return "downsample";
         case Kind::None: break;
     }
     return "not reproduced";

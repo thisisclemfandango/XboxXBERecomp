@@ -14,6 +14,7 @@
 #include "xbe/xbe.h"
 #include "xdk/dsound.h"
 #include "xdk/dsound_place.h"
+#include "xdk/dsound_route.h"
 #include "xdk/hle.h"
 #include "xdk/dsp_image.h"
 #include "xdk/layout.h"
@@ -257,6 +258,11 @@ struct Voice {
     float room_rolloff = 0;
     std::vector<float> curve;  // rolloff
     bool is3d = false;
+    bool mixin = false;     // DSBCAPS_MIXIN, or named by SetOutputBuffer
+    uint32_t flags = 0;
+    uint32_t output = 0;    // SetOutputBuffer: the buffer this voice's dry sound goes to
+    bool fed = false;       // a mix-in: a source wrote it this block
+    std::vector<float> sub_in;
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
     Gains gain = {};  // the last block's gains, the next block ramps from them
@@ -710,10 +716,27 @@ std::optional<Cursor> BufferFrame(Voice& v) {
     return at;
 }
 
-// adds the voice to the bins, frames of kBins interleaved, its levels ramped across the block
-void MixVoice(Voice& v, float* bins, uint32_t frames) {
+// a routed voice keeps the subwoofer and the sends; the output buffer plays its speakers
+void DropRoutedBins(Gains& g) {
+    for (auto& row : g.bin) {
+        for (uint32_t b = 0; b < kBins; b++) {
+            if (!dsound_route::SourceKeepsBin(b)) row[b] = 0;
+        }
+    }
+}
+
+float DryGain(const Voice& v) {
+    float g = v.volume * v.headroom;
+    if (v.use_data) g *= Db(int32_t(v.voice_data[kDataDirect]));
+    return g;
+}
+
+// adds the voice to the bins, frames of kBins interleaved, its levels ramped across the block.
+// With sub, the dry sound also goes to that buffer. A mix-in reads what it was sent.
+void MixVoice(Voice& v, float* bins, uint32_t frames, Voice* sub = nullptr) {
     Place at = Locate(v);
     Gains target = Levels(v, at);
+    if (sub) DropRoutedBins(target);
     float itd = Itd(at.azimuth);
     if (!v.has_gain) {
         v.gain = target;
@@ -728,17 +751,26 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     for (const Lane& lane : lanes) {
         if (lane.row < kMaxChannels) read |= 1u << lane.row;
     }
+    uint32_t sub_channels = sub ? std::max<uint32_t>(std::min<uint32_t>(sub->channels, kMaxChannels), 1) : 0;
+    float dry = sub ? DryGain(v) : 0;
+    if (sub) read |= (1u << channels) - 1;
     double rate = double(v.freq ? v.freq : v.rate) / audio::kRate;
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
     for (uint32_t i = 0; i < frames; i++) {
-        std::optional<Cursor> cursor = v.stream ? StreamFrame(v) : BufferFrame(v);
-        if (!cursor) break;
-        float t = float(v.pos - cursor->f);
         float row[kRows] = {};
-        for (uint32_t c = 0; c < channels; c++) {
-            if (!(read >> c & 1)) continue;
-            float x = Sample(v, cursor->data, cursor->f, int(c));
-            row[c] = x + (Sample(v, cursor->next_data, cursor->next_f, int(c)) - x) * t;
+        if (v.mixin) {
+            if (v.sub_in.size() < size_t(frames) * channels) break;
+            for (uint32_t c = 0; c < channels; c++) row[c] = v.sub_in[size_t(i) * channels + c];
+        } else {
+            std::optional<Cursor> cursor = v.stream ? StreamFrame(v) : BufferFrame(v);
+            if (!cursor) break;
+            float t = float(v.pos - cursor->f);
+            for (uint32_t c = 0; c < channels; c++) {
+                if (!(read >> c & 1)) continue;
+                float x = Sample(v, cursor->data, cursor->f, int(c));
+                row[c] = x + (Sample(v, cursor->next_data, cursor->next_f, int(c)) - x) * t;
+            }
+            v.pos += rate;
         }
         if (ears) {
             v.itd += itd_step;
@@ -746,12 +778,20 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             row[kLeftEar] = EarAt(v, v.itd);
             row[kRightEar] = EarAt(v, -v.itd);
         }
+        if (sub) {
+            if (sub->sub_in.size() < size_t(frames) * sub_channels) break;
+            float* in = &sub->sub_in[size_t(i) * sub_channels];
+            for (uint32_t c = 0; c < sub_channels; c++) {
+                float x = sub_channels == 1 && channels > 1 ? (row[0] + row[1]) * 0.5f : row[std::min(c, channels - 1)];
+                in[c] += x * dry;
+            }
+            sub->fed = true;
+        }
         float* frame = bins + size_t(i) * kBins;
         for (Lane& lane : lanes) {
             lane.gain += lane.step;
             frame[lane.bin] += row[lane.row] * lane.gain;
         }
-        v.pos += rate;
     }
     v.gain = target;
     v.itd = itd;
@@ -762,7 +802,22 @@ void Render(float* out, uint32_t frames) {
     bins.assign(size_t(frames) * kBins, 0.0f);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (auto& [obj, v] : g_voices) {
-        if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
+        if (!v.mixin) continue;
+        uint32_t channels = std::max<uint32_t>(std::min<uint32_t>(v.channels, kMaxChannels), 1);
+        v.sub_in.assign(size_t(frames) * channels, 0.0f);
+        v.fed = false;
+    }
+    for (auto& [obj, v] : g_voices) {
+        if (v.mixin || v.paused || v.sync || (!v.stream && !v.playing)) continue;
+        Voice* sub = nullptr;
+        if (v.output) {
+            auto it = g_voices.find(v.output);
+            if (it != g_voices.end()) sub = &it->second;
+        }
+        MixVoice(v, bins.data(), frames, sub);
+    }
+    for (auto& [obj, v] : g_voices) {
+        if (!v.mixin || v.paused || !v.fed) continue;
         MixVoice(v, bins.data(), frames);
     }
     if (dsp::Loaded()) dsp::Run(bins.data(), frames);
@@ -936,6 +991,8 @@ uint32_t NewBuffer(uint32_t desc, uint32_t out) {
     ReadFormat(v, R32(desc + 12));
     SetBinsArg(v, R32(desc + 16));
     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
+    v.flags = flags;
+    v.mixin = flags & dsound_route::kMixin;
     v.headroom = DefaultHeadroom(flags);
     if (bytes) {
         v.data = v.owned = mem::AllocContiguous(bytes, 0, 0xFFFFFFFF, 4);
@@ -1250,10 +1307,17 @@ static void SetSource(Voice& v, uint32_t source) {
     }                                                       \
     static uint32_t buf_##name([[maybe_unused]] Voice& v, [[maybe_unused]] const Args& a)
 
+void ForgetOutput(uint32_t obj) {
+    for (auto& [id, other] : g_voices) {
+        if (other.output == obj) other.output = 0;
+    }
+}
+
 BUFFER(Release, 1) {
     if (--v.refs > 0) return uint32_t(v.refs);
     if (v.owned) mem::FreeContiguous(v.owned);
     uint32_t obj = v.obj;
+    ForgetOutput(obj);
     g_voices.erase(obj);
     mem::FreeSystem(obj);
     return 0;
@@ -1400,10 +1464,22 @@ BUFFER(SetRolloffCurve, 4) {
     for (uint32_t i = 0; a[1] && i < std::min<uint32_t>(a[2], 64); i++) v.curve.push_back(F32(R32(a[1] + i * 4)));
     return 0;
 }
+// (this, output buffer or null): the dry sound goes to that buffer, which takes the speaker and
+// crosstalk bins. The subwoofer and the sends stay on this voice. Null restores its own bins.
+void SetOutput(Voice& v, uint32_t output) {
+    v.output = output;
+    v.has_gain = false;
+    if (!output) return;
+    Voice* sub = Find(output);
+    if (!sub) return;
+    if (!sub->mixin) LOG_FIRST(8, "dsound: SetOutputBuffer target %08X was not a mix-in, routing it anyway", output);
+    sub->mixin = true;
+}
+
 BUFFER(SetOutputBuffer, 2) {
-    if (a[1]) LOG_FIRST(8, "dsound: SetOutputBuffer(%08X -> %08X) ignored (stream=0)", a[0], a[1]);
+    SetOutput(v, a[1]);
     return 0;
-}  // the voice keeps its own mix bins
+}
 BUFFER(AddRef, 1) { return uint32_t(++v.refs); }
 BUFFER(GetVoiceProperties, 2) {
     WriteVoiceProps(v, a[1]);
@@ -1503,6 +1579,7 @@ STREAM(Release, 1) {
     if (--v.refs > 0) return uint32_t(v.refs);
     FlushStream(v);
     uint32_t obj = v.obj;
+    ForgetOutput(obj);
     g_voices.erase(obj);
     mem::FreeSystem(obj);
     return 0;
@@ -1566,9 +1643,9 @@ STREAM(SetFrequency, 2) {
 }
 STREAM(SetFilter, 2) { return 0; }
 STREAM(SetOutputBuffer, 2) {
-    if (a[1]) LOG_FIRST(8, "dsound: SetOutputBuffer(%08X -> %08X) ignored (stream=1)", a[0], a[1]);
+    SetOutput(v, a[1]);
     return 0;
-}  // the voice keeps its own mix bins
+}
 STREAM(GetVoiceProperties, 2) {
     WriteVoiceProps(v, a[1]);
     return 0;
