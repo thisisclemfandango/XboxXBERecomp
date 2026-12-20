@@ -2,11 +2,10 @@
 // state starts with a header, then its input and output buffer addresses and its gains. The GP DSP runs the effects
 // in image order on 32 sample frames; a mix bin b is X memory 0x1400 + b * 0x20 to read and 0xC00 + b * 0x20 to
 // write, the same storage. Effects are recognised by their decrypted code, the same in every 5849 image seen (HL2,
-// Double Agent, Black, 007): gain, mixer, filter, I3DL2 reverb and crosstalk are reproduced, others are left out
-// and logged with their full state and decrypted code. MechAssault 2's cascade, delay, and downsample
-// are reproduced from their measured stores.
+// Double Agent, Black, 007): gain, mixer, filter, I3DL2 reverb and crosstalk are reproduced, as are MechAssault 2's
+// cascade, delay and downsampler (xdk/dsp_fx.h); others are left out and logged with their full state and decrypted
+// code.
 #include "xdk/dsp_image.h"
-#include "xdk/dsp_fx.h"
 
 #include <algorithm>
 #include <array>
@@ -19,6 +18,7 @@
 
 #include "core/log.h"
 #include "kernel/kernel.h"
+#include "xdk/dsp_fx.h"
 
 using namespace kernel;
 
@@ -93,22 +93,17 @@ uint64_t CodeHash(const std::vector<uint8_t>& code) {
 
 Kind KindOf(uint64_t hash) {
     switch (hash) {
-        case 0xDDD7C789A714E88Bull: return Kind::Gain;       // 36 words
-        case 0xFA00AFA73549BF9Bull: return Kind::Mixer;      // 42 words
-        case 0xA8ACC4A41FE77751ull: return Kind::Filter;     // 48 words
-        case 0x13CF05D0E014E22Eull: return Kind::Reverb;     // 1211 words
-        case 0xF1E0A321578CFED9ull: return Kind::Crosstalk;  // 116 words
-        case 0xA6C32F24B03C5008ull: return Kind::Cascade;    // 85 words, two biquads
-        case 0x34177EB21606CB3Cull: return Kind::Delay;      // 78 words, feed-forward echo
-        case 0x205DF40F9FE0159Bull: return Kind::Downsample; // 124 words, one sample in six
+        case 0xDDD7C789A714E88Bull: return Kind::Gain;        // 36 words
+        case 0xFA00AFA73549BF9Bull: return Kind::Mixer;       // 42 words
+        case 0xA8ACC4A41FE77751ull: return Kind::Filter;      // 48 words
+        case 0x13CF05D0E014E22Eull: return Kind::Reverb;      // 1211 words
+        case 0xF1E0A321578CFED9ull: return Kind::Crosstalk;   // 116 words
+        case 0xA6C32F24B03C5008ull: return Kind::Cascade;     // 85 words, MechAssault 2
+        case 0x34177EB21606CB3Cull: return Kind::Delay;       // 78 words, MechAssault 2
+        case 0x205DF40F9FE0159Bull: return Kind::Downsample;  // 124 words, MechAssault 2
         default: return Kind::None;
     }
 }
-
-// a 24 bit fraction
-float Frac(uint32_t word) { return float(int32_t(word << 8)) / 2147483648.0f; }
-// the DSP's limiter on a write to memory
-float Limit(float x) { return std::clamp(x, -1.0f, 1.0f); }
 
 // The XDK's I3DL2 reverb as its DSP program runs it: a 24 kHz core, delays in samples at that rate
 struct Reverb {
@@ -335,9 +330,9 @@ struct Effect {
     Crosstalk crosstalk[2];  // its two pairs
     std::optional<Reverb> reverb;
     Biquad biquad;
-    dspfx::Cascade cascade;
-    dspfx::Delay delay;
-    dspfx::Downsample downsample;
+    Cascade cascade;
+    Delay delay;
+    Downsample downsample;
 };
 
 std::vector<Effect> g_effects;
@@ -417,63 +412,44 @@ void RunCrosstalk(Effect& e, uint32_t n) {
     }
 }
 
-int32_t ToWord(float x) {
-    int32_t w = int32_t(std::lrint(std::clamp(x, -1.0f, 1.0f) * 8388608.0f));
-    return dspfx::Sat24(w);
-}
-float FromWord(int32_t w) { return float(w) / 8388608.0f; }
-
-void Words(const Buffer& in, int32_t* out, uint32_t n) {
-    for (uint32_t i = 0; i < n; i++) out[i] = ToWord(in[i]);
-}
-void Floats(const int32_t* in, Buffer& out, uint32_t n) {
-    for (uint32_t i = 0; i < n; i++) out[i] = FromWord(in[i]);
-}
-
-int32_t SignedWord(const Effect& e, uint32_t i) {
-    uint32_t w = Word(e, i);
-    return int32_t(w & 0x800000 ? w | 0xFF000000u : w);
-}
-
-// input word 5, output word 6, coefficients words 8..17. The first run replaces word 7 with 0x370000.
+// pointers in, out, the gain between the stages, then each stage's five coefficients. The first run sets flag bit 0
+// and writes the gain, so the image's gain is never used.
 void RunCascade(Effect& e, uint32_t n) {
+    constexpr uint32_t kStarted = 1;
+    constexpr uint32_t kGain = 7;
+    constexpr uint32_t kCoefficients = 8;
+    uint32_t flags = Word(e, kFlags);
+    if (!(flags & kStarted)) {
+        W32(e.state + kFlags * 4, R32(e.state + kFlags * 4) | kStarted);
+        W32(e.state + kGain * 4, Cascade::kFirstGain);
+    }
     const Buffer& in = Pointer(e, 0);
     Buffer& out = Pointer(e, 1);
-    bool add = Word(e, kFlags) & kAddToOutput;
-    int32_t c[10];
-    for (uint32_t k = 0; k < 10; k++) c[k] = SignedWord(e, 8 + k);
-    int32_t src[kFrame], dst[kFrame];
-    Words(in, src, n);
-    Words(out, dst, n);
-    e.cascade.Run(src, dst, n, c, add);
-    Floats(dst, out, n);
+    float c[10];
+    for (uint32_t k = 0; k < 10; k++) c[k] = Frac(Word(e, kCoefficients + k));
+    e.cascade.Run(c, Frac(Word(e, kGain)), in.data(), out.data(), n, flags & kAddToOutput);
 }
 
-// input word 5, output word 7, length word 3, gain word 8, delay word 9
+// the line's Y address and length, flags, the input pointer, a word the integer delay does not use, the output
+// pointer, the gain and the delay in samples
 void RunDelay(Effect& e, uint32_t n) {
+    constexpr uint32_t kLength = 3;
+    constexpr uint32_t kGain = 8;
+    constexpr uint32_t kDelay = 9;
     const Buffer& in = Pointer(e, 0);
     Buffer& out = Pointer(e, 2);
     bool add = Word(e, kFlags) & kAddToOutput;
-    e.delay.Reset(Word(e, 3));
-    int32_t src[kFrame], dst[kFrame];
-    Words(in, src, n);
-    Words(out, dst, n);
-    e.delay.Run(src, dst, n, Word(e, 9), SignedWord(e, 8), add);
-    Floats(dst, out, n);
+    e.delay.Run(Word(e, kLength), Word(e, kDelay), Frac(Word(e, kGain)), in.data(), out.data(), n, add);
 }
 
-// input word 5, output word 6, period word 7, gain word 8. The kept samples are packed at the front
-// of the output. The encoder port those samples were written for is not on the host.
+// pointers in, out, then the period and the gain. Its outputs are the encode processor's bins, past the speakers;
+// the transfer to it is not reproduced.
 void RunDownsample(Effect& e, uint32_t n) {
+    constexpr uint32_t kPeriod = 7;
+    constexpr uint32_t kGain = 8;
     const Buffer& in = Pointer(e, 0);
     Buffer& out = Pointer(e, 1);
-    bool add = Word(e, kFlags) & kAddToOutput;
-    int32_t src[kFrame], dst[kFrame] = {};
-    Words(in, src, n);
-    Words(out, dst, n);
-    uint32_t wrote = e.downsample.Run(src, dst, n, Word(e, 7), SignedWord(e, 8), add);
-    for (uint32_t i = wrote; i < n; i++) dst[i] = 0;
-    Floats(dst, out, n);
+    e.downsample.Run(Word(e, kPeriod), Frac(Word(e, kGain)), in.data(), out.data(), n);
 }
 
 void RunEffect(Effect& e, uint32_t n) {
