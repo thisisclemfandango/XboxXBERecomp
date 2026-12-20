@@ -2,8 +2,8 @@
 // state starts with a header, then its input and output buffer addresses and its gains. The GP DSP runs the effects
 // in image order on 32 sample frames; a mix bin b is X memory 0x1400 + b * 0x20 to read and 0xC00 + b * 0x20 to
 // write, the same storage. Effects are recognised by their decrypted code, the same in every 5849 image seen (HL2,
-// Double Agent, Black, 007): gain, mixer, filter, I3DL2 reverb and crosstalk are reproduced, others (the sample rate
-// converters that feed DMA outputs) are left out and logged.
+// Double Agent, Black, 007): gain, mixer, filter, I3DL2 reverb and crosstalk are reproduced, others are left out
+// and logged with their full state and decrypted code.
 #include "xdk/dsp_image.h"
 
 #include <algorithm>
@@ -458,8 +458,9 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
         Effect e;
         e.state = states[i];
         uint64_t hash = 0;
+        std::vector<uint8_t> code;
         if (code_at <= img.size() && code_bytes <= img.size() - code_at) {
-            std::vector<uint8_t> code(img.begin() + code_at, img.begin() + code_at + code_bytes);
+            code.assign(img.begin() + code_at, img.begin() + code_at + code_bytes);
             Decrypt(&keys[i * kKeyBytes], code.data(), code.size());
             hash = CodeHash(code);
             e.kind = KindOf(hash);
@@ -471,13 +472,33 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
         }
         if (e.kind == Kind::None) {
             uint32_t state_words = U32(img, entry + 12) / 4;
-            char words[128] = {};
-            size_t pos = 0;
-            for (uint32_t w = 0; w < std::min<uint32_t>(state_words, 12u) && pos + 10 < sizeof(words); w++) {
-                pos += size_t(std::snprintf(words + pos, sizeof(words) - pos, " %06X", Word(e, w)));
+            uint32_t y_bytes = U32(img, entry + 20);
+            uint32_t scratch_bytes = U32(img, entry + 28);
+            LOGR("dsound: unknown effect %u hash=%016llX code=%u words state=%u words y=%u scratch=%u", i,
+                 static_cast<unsigned long long>(hash), code_bytes / 4, state_words, y_bytes, scratch_bytes);
+            constexpr uint32_t kDumpCap = 256;
+            uint32_t dump_state = std::min(state_words, kDumpCap);
+            for (uint32_t w = 0; w < dump_state; w += 12) {
+                char words[128] = {};
+                size_t pos = 0;
+                uint32_t last = std::min(dump_state, w + 12);
+                for (uint32_t k = w; k < last && pos + 10 < sizeof(words); k++) {
+                    pos += size_t(std::snprintf(words + pos, sizeof(words) - pos, " %06X", Word(e, k)));
+                }
+                LOGR("dsound: unknown effect %u state[%u]:%s", i, w, words);
             }
-            LOGR("dsound: unknown effect %u hash=%016llX code=%u words state=%u words:%s", i,
-                 static_cast<unsigned long long>(hash), code_bytes / 4, state_words, words);
+            uint32_t code_words = std::min(uint32_t(code.size() / 4), kDumpCap);
+            for (uint32_t w = 0; w < code_words; w += 8) {
+                char words[128] = {};
+                size_t pos = 0;
+                uint32_t last = std::min(code_words, w + 8);
+                for (uint32_t k = w; k < last && pos + 12 < sizeof(words); k++) {
+                    uint32_t word = 0;
+                    std::memcpy(&word, code.data() + k * 4, 4);
+                    pos += size_t(std::snprintf(words + pos, sizeof(words) - pos, " %08X", word));
+                }
+                LOGR("dsound: unknown effect %u code[%u]:%s", i, w, words);
+            }
         }
         kinds += " " + std::to_string(i) + " " + KindName(e.kind) + ",";
         g_effects.push_back(e);
