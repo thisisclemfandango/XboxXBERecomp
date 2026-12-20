@@ -19,9 +19,9 @@ inline float Store(double acc) {
     return float(std::clamp(std::floor(acc * kOne), -kOne, kOne - 1) / kOne);
 }
 
-// MechAssault 2's two biquads in series. Coefficients are b0, b1, b2, a1, a2, stored halved like the filter effect's,
-// and each stage keeps its feedback at full scale. The first stage's doubled result, times 16 then the gain, feeds the
-// second, whose half scale result is the output.
+// MechAssault 2's two biquads in series. Coefficients are b0, b1, b2, a1, a2 at full scale, and each stage keeps
+// its feedback at full scale. The first stage's doubled result, times 16 then the gain, feeds the second, whose
+// unscaled result is the output.
 struct Cascade {
     static constexpr uint32_t kFirstGain = 0x370000;  // the gain word the effect's first run writes
 

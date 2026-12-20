@@ -430,8 +430,7 @@ void RunCascade(Effect& e, uint32_t n) {
     e.cascade.Run(c, Frac(Word(e, kGain)), in.data(), out.data(), n, flags & kAddToOutput);
 }
 
-// the line's Y address and length, flags, the input pointer, a word the integer delay does not use, the output
-// pointer, the gain and the delay in samples
+// the line's Y address and length, the input pointer, an unused word, the output pointer, the gain, and the delay
 void RunDelay(Effect& e, uint32_t n) {
     constexpr uint32_t kLength = 3;
     constexpr uint32_t kGain = 8;
