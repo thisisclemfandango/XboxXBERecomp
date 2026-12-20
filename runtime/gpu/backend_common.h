@@ -311,7 +311,8 @@ struct DrawCall {
 };
 void StartCapture(CaptureLog& cap);
 // the draw's state, without its newline: the backend adds its textures, EndDrawLine ends it
-void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const PsoKey& k, const DrawConstants& c);
+void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const PsoKey& k, const DrawConstants& c,
+                   uint64_t vkey);
 void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t count, const DrawConstants& c);
 void CaptureShaders(CaptureLog& cap, const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk);
 // BGRA rows w x h as name.bmp
