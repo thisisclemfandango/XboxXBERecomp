@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(xbe_pushbuffer_tests LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_executable(pushbuffer_test pushbuffer_test.cpp ../runtime/xdk/push_exec.cpp)
+target_include_directories(pushbuffer_test PRIVATE ../runtime)

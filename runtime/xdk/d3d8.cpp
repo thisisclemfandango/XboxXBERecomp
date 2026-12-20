@@ -29,6 +29,7 @@
 #include "xdk/d3d8.h"
 #include "xdk/hle.h"
 #include "xdk/layout.h"
+#include "xdk/push_exec.h"
 
 using namespace kernel;
 
@@ -550,10 +551,15 @@ HLE_STDCALL(D3D_SetFence, 1) {
 }
 HLE_STDCALL(D3D_KickOffAndWaitForIdle, 0) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Walk(Dev(kDevPush));
     if (g_backend) g_backend->Flush();
     return 0;
 }
-HLE_FASTCALL(CDevice_KickOff, 0) { return 0; }
+HLE_FASTCALL(CDevice_KickOff, 0) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Walk(Dev(kDevPush));
+    return 0;
+}
 // (index, result, time stamp): titles spin on it until the report lands, so a pending one runs the commands first
 HLE_STDCALL(D3DDevice_GetVisibilityTestResult, 3) {
     XDK_REQUIRE("d3d", XDK_KEY(CDevice_ReportPages));
@@ -1584,22 +1590,67 @@ bool ApplyProgramStart(uint32_t m, uint32_t v) {
     return true;
 }
 
-// reads the commands pushed since the last call: vertex data between a begin and an end is drawn, visibility tests
-// are run, constants and program starts are stored, the rest is skipped
-void Walk(uint32_t end) {
-    if (!g_walk || end < g_walk || end > g_scratch_push + g_scratch_size) return;
-    for (uint32_t p = g_walk; p + 4 <= end;) {
-        // count in bits 18 to 28, bit 30 keeps the method for every value
-        uint32_t head = R32(p), method = head & 0x1FFC, n = (head >> 18) & 0x7FF;
-        p += 4;
-        if ((head & 0xA0030003) || n * 4 > end - p) break;  // anything but a method header
-        for (uint32_t i = 0; i < n; i++, p += 4) {
-            uint32_t m = head & 0x40000000 ? method : method + i * 4;
-            uint32_t v = R32(p);
-            ApplyVisibilityMethod(m, v);
-            if (!ApplyConstant(m, v) && !ApplyProgramStart(m, v)) ApplyImmediate(m, v);
+PushExec g_push_exec;
+bool g_push_apply_simple = false;
+
+// a primitive whose vertices came as an inline array, in the bound vertex format
+void DrawInline(uint32_t prim, const std::vector<uint32_t>& vertices) {
+    if (vertices.empty()) return;
+    uint32_t stride = VertexBytes();
+    uint32_t bytes = uint32_t(vertices.size()) * 4;
+    if (stride && bytes % stride == 0) DrawUp(prim, bytes / stride, vertices.data(), stride);
+    else LOG_FIRST(8, "d3d: EndPush primitive %u dropped, %u bytes of vertices of %u", prim, bytes, stride);
+}
+
+void DrawPushIndexed(uint32_t prim, const std::vector<uint32_t>& indices) {
+    if (!g_backend || indices.empty()) return;
+    std::vector<uint16_t> idx16(indices.size());
+    for (size_t i = 0; i < indices.size(); i++) {
+        if (indices[i] > 0xFFFF) {
+            LOG_FIRST(8, "d3d: pushbuffer index %u does not fit in 16 bits", indices[i]);
+            return;
         }
+        idx16[i] = uint16_t(indices[i]);
     }
+    SyncDeferred();
+    g_backend->Draw(g_state, prim, 0, uint32_t(idx16.size()), reinterpret_cast<const uint8_t*>(idx16.data()));
+}
+
+void DrawPushArrays(uint32_t prim, uint32_t start, uint32_t count) {
+    if (!g_backend || !count) return;
+    SyncDeferred();
+    g_backend->Draw(g_state, prim, start, count, nullptr);
+}
+
+struct DevicePushSink : PushSink {
+    uint32_t Read(uint32_t va) const override { return R32(va); }
+    void OnMethod(uint32_t m, uint32_t v) override {
+        ApplyVisibilityMethod(m, v);
+        if (ApplyConstant(m, v) || ApplyProgramStart(m, v) || ApplyImmediate(m, v)) return;
+        if (g_push_apply_simple && m >> 2 < g_state.simple.size()) SetSimple(m, v);
+    }
+    void OnDraw(const PushDraw& draw) override {
+        if (draw.kind == PushDrawKind::Inline) DrawInline(draw.prim, draw.words);
+        else if (draw.kind == PushDrawKind::Indexed) DrawPushIndexed(draw.prim, draw.indices);
+        else DrawPushArrays(draw.prim, draw.start, draw.count);
+    }
+} g_push_sink;
+
+void RunCommands(uint32_t begin, uint32_t end) {
+    g_push_apply_simple = true;
+    g_push_exec.Run(g_push_sink, begin, end);
+    g_push_apply_simple = false;
+}
+
+// reads the commands pushed since the last call: draws, visibility tests, constants and program starts
+void Walk(uint32_t end) {
+    if (!end) return;
+    if (!g_walk) {
+        g_walk = end;
+        return;
+    }
+    if (end == g_walk) return;
+    if (CanDrainPush(g_walk, end, g_scratch_push, g_scratch_size)) g_push_exec.Run(g_push_sink, g_walk, end);
     g_walk = end;
 }
 }  // namespace
@@ -1624,54 +1675,14 @@ HLE_STDCALL(D3DDevice_DrawIndexedVerticesUP, 5) {
 HLE_STDCALL(D3DDevice_BeginPush, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     g_push_begin = ScratchPush(a[0] * 4);
+    g_push_exec.Reset();
     return g_push_begin;
-}
-
-// a primitive whose vertices came as an inline array, in the bound vertex format
-static void DrawInline(uint32_t prim, const std::vector<uint32_t>& vertices) {
-    if (vertices.empty()) return;
-    uint32_t stride = VertexBytes();
-    uint32_t bytes = uint32_t(vertices.size()) * 4;
-    if (stride && bytes % stride == 0) DrawUp(prim, bytes / stride, vertices.data(), stride);
-    else LOG_FIRST(8, "d3d: EndPush primitive %u dropped, %u bytes of vertices of %u", prim, bytes, stride);
-}
-
-static void RunCommands(uint32_t begin, uint32_t end) {
-    constexpr uint32_t kBeginEnd = 0x17FC, kInlineArray = 0x1818;
-    // vertex array offsets and formats, then index elements and draw arrays up to the inline array
-    constexpr uint32_t kArrayOffsets = 0x1720, kArrayFormatsEnd = 0x17A0, kArrayDraws = 0x1800;
-    static std::vector<uint32_t> vertices;
-    uint32_t prim = 0;
-    for (uint32_t p = begin; begin && p + 4 <= end;) {
-        // count in bits 18 to 28, bit 30 keeps the method for every value
-        uint32_t head = R32(p), method = head & 0x1FFC, n = (head >> 18) & 0x7FF;
-        p += 4;
-        if ((head & 0xA0030003) || n * 4 > end - p) {  // anything but a method header
-            LOG_FIRST(8, "d3d: pushed commands stop at %08X, %u bytes before the end", head, end - p);
-            break;
-        }
-        for (uint32_t i = 0; i < n; i++, p += 4) {
-            uint32_t m = head & 0x40000000 ? method : method + i * 4, v = R32(p);
-            ApplyVisibilityMethod(m, v);
-            if (m == kInlineArray) {
-                if (prim) vertices.push_back(v);
-            } else if (m == kBeginEnd) {
-                if (!v && prim) DrawInline(prim, vertices);
-                prim = v;
-                vertices.clear();
-                ApplyImmediate(m, v);
-            } else if ((m >= kArrayOffsets && m < kArrayFormatsEnd) || (m >= kArrayDraws && m < kInlineArray)) {
-                LOG_FIRST(16, "d3d: pushed commands draw from vertex arrays (method %04X), which is not run", m);
-            } else if (!ApplyConstant(m, v) && !ApplyImmediate(m, v) && m >> 2 < g_state.simple.size()) {
-                SetSimple(m, v);
-            }
-        }
-    }
 }
 
 HLE_STDCALL(D3DDevice_EndPush, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     RunCommands(g_push_begin, a[0]);
+    if (a[0] > g_walk) g_walk = a[0];
     g_push_begin = 0;
     ScratchPush();
     return a[0];
