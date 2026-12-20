@@ -1,4 +1,5 @@
 #include "gpu/backend_common.h"
+#include "gpu/capture_diag.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -779,16 +780,9 @@ constexpr int kBmpBitCount = 28;
 constexpr int kBmpImageSize = 34;
 constexpr uint32_t kBmpInfoBytes = 40;
 
-void CaptureInputs(CaptureLog& cap, const State& s, const Assembled& a, const DrawConstants& c) {
-    fprintf(cap.file, "\n     verts");
-    uint32_t n = 0;
-    for (int r = 0; r < 16; r++) n += (a.regs >> r) & 1;
-    for (size_t v = 0; v < std::min<size_t>(4, n ? a.vertices.size() / (n * 4) : 0); v++) {
-        fprintf(cap.file, " [");
-        for (uint32_t k = 0; k < n * 4; k++) fprintf(cap.file, " %g", a.vertices[v * n * 4 + k]);
-        fprintf(cap.file, " ]");
-    }
+void CaptureInputs(CaptureLog& cap, const State& s, const DrawConstants& c) {
     for (int r = 0; r < kVsConstants; r++) {
+        if (r == 58 || r == 59) continue;  // c-38 and c-37 already written for every draw
         const auto& v = s.vsc[r];
         if (v[0] || v[1] || v[2] || v[3]) {
             fprintf(cap.file, "\n     c%d %g %g %g %g", r - kVsConstantBias, v[0], v[1], v[2], v[3]);
@@ -828,18 +822,21 @@ void StartCapture(CaptureLog& cap) {
     cap.shaders.clear();
 }
 
-void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const PsoKey& k, const DrawConstants& c) {
+void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const PsoKey& k, const DrawConstants& c,
+                   uint64_t vkey) {
     fprintf(cap.file,
             "%04u draw rt %08X ds %08X prim %u count %u vs %08X ps %08X blend %u %X %X zen %u %X zwrite %u "
             "zbias %d %.2f cull %u cw %X c0 %.3f %.3f %.3f %.3f",
             cap.i++, s.rt.data, d.ds, d.prim, d.count, s.vs_handle, s.ps ? s.ps->handle : 0, k.blend, k.src, k.dst,
             k.zen, k.zfunc, k.zwrite, k.zbias, k.zslope, k.cull, k.wmask, c.pc[0][0], c.pc[0][1], c.pc[0][2],
             c.pc[0][3]);
+    WriteCaptureDrawFields(cap.file, s, vkey);
 }
 
-// small draws: their inputs and constants; then ends the draw's line
+// every draw: decoded verts and c-38/c-37; small draws also dump nonzero constants; then ends the line
 void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t count, const DrawConstants& c) {
-    if (count <= kQuadVertices) CaptureInputs(cap, s, a, c);
+    WriteCaptureDrawInputs(cap.file, s, a);
+    if (count <= kQuadVertices) CaptureInputs(cap, s, c);
     fputc('\n', cap.file);
 }
 

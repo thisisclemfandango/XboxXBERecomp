@@ -2111,7 +2111,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     if (bound_ds_ && k.zwrite && c.zparams[0] > 0) bound_ds_->wscale = c.zparams[0];
 
     if (cap_.file) {
-        WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
+        WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c, sh.vkey);
         CaptureTextures(s, stages);
         EndDrawLine(cap_, s, a, count, c);
         CaptureShaders(cap_, s, a, sh, pk);
