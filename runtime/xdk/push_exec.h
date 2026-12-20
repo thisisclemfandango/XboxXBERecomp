@@ -46,10 +46,17 @@ struct PushExec {
     std::vector<Range> arrays;
     uint32_t array_format[16]{};
     uint32_t array_offset[16]{};
+    uint16_t array_dirty = 0;
 
     void Reset();
+    void ClearArrayDirty() { array_dirty = 0; }
+    void Finish(PushSink& sink);
     uint32_t Run(PushSink& sink, uint32_t begin, uint32_t end);
 };
+
+inline bool IsWalkableSimpleMethod(uint32_t m) {
+    return (m >= 0x300 && m <= 0x38C) || m == 0x1D78;
+}
 
 inline uint32_t PushHeader(uint32_t method, uint32_t count, bool non_inc = false) {
     return (count << 18) | (method & 0x1FFC) | (non_inc ? kPushNonInc : 0);

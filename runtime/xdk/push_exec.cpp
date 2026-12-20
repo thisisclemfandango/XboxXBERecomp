@@ -37,6 +37,11 @@ static void EmitDraws(PushExec& exec, PushSink& sink) {
     }
 }
 
+void PushExec::Finish(PushSink& sink) {
+    EmitDraws(*this, sink);
+    Reset();
+}
+
 uint32_t PushExec::Run(PushSink& sink, uint32_t begin, uint32_t end) {
     uint32_t p = begin;
     for (; begin && p + 4 <= end;) {
@@ -48,10 +53,16 @@ uint32_t PushExec::Run(PushSink& sink, uint32_t begin, uint32_t end) {
             uint32_t v = sink.Read(p);
             if (m >= kPushArrayOffset && m < kPushArrayFormat) {
                 uint32_t slot = (m - kPushArrayOffset) / 4;
-                if (slot < 16) array_offset[slot] = v;
+                if (slot < 16) {
+                    array_offset[slot] = v;
+                    array_dirty |= uint16_t(1u << slot);
+                }
             } else if (m >= kPushArrayFormat && m < kPushArrayEnd) {
                 uint32_t slot = (m - kPushArrayFormat) / 4;
-                if (slot < 16) array_format[slot] = v;
+                if (slot < 16) {
+                    array_format[slot] = v;
+                    array_dirty |= uint16_t(1u << slot);
+                }
             }
             if (m == kPushBeginEnd) {
                 if (!v) {

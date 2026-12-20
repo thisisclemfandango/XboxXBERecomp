@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -456,15 +457,27 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
         uint32_t code_bytes = U32(img, entry + 4);
         Effect e;
         e.state = states[i];
+        uint64_t hash = 0;
         if (code_at <= img.size() && code_bytes <= img.size() - code_at) {
             std::vector<uint8_t> code(img.begin() + code_at, img.begin() + code_at + code_bytes);
             Decrypt(&keys[i * kKeyBytes], code.data(), code.size());
-            e.kind = KindOf(CodeHash(code));
+            hash = CodeHash(code);
+            e.kind = KindOf(hash);
             // every reverb runs from its state until the title sets a listener
             if (e.kind == Kind::Reverb) {
                 e.reverb.emplace();
                 e.reverb->Read(e.state);
             }
+        }
+        if (e.kind == Kind::None) {
+            uint32_t state_words = U32(img, entry + 12) / 4;
+            char words[128] = {};
+            size_t pos = 0;
+            for (uint32_t w = 0; w < std::min<uint32_t>(state_words, 12u) && pos + 10 < sizeof(words); w++) {
+                pos += size_t(std::snprintf(words + pos, sizeof(words) - pos, " %06X", Word(e, w)));
+            }
+            LOGR("dsound: unknown effect %u hash=%016llX code=%u words state=%u words:%s", i,
+                 static_cast<unsigned long long>(hash), code_bytes / 4, state_words, words);
         }
         kinds += " " + std::to_string(i) + " " + KindName(e.kind) + ",";
         g_effects.push_back(e);

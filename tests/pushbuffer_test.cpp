@@ -134,6 +134,100 @@ void TestWalkContinuesAfterPartialPut() {
     Expect(sink.draws.size() == 1 && sink.draws[0].words.size() == 4, "later drain finishes the open inline primitive");
 }
 
+void TestFinishFlushesOpenPrimitiveWithoutEndMethod() {
+    MemSink sink;
+    PushExec exec;
+    constexpr uint32_t kDev = 0x240000;
+    std::vector<uint32_t> words = {
+        PushHeader(kPushBeginEnd, 1), 8,
+        PushHeader(kPushInlineArray, 4, true), 1, 2, 3, 4,
+    };
+    sink.WriteStream(kDev, words);
+    exec.Run(sink, kDev, kDev + uint32_t(words.size()) * 4);
+    Expect(sink.draws.empty(), "open QUADLIST without END waits until Finish");
+    exec.Finish(sink);
+    Expect(sink.draws.size() == 1 && sink.draws[0].kind == PushDrawKind::Inline && sink.draws[0].prim == 8 &&
+               sink.draws[0].words.size() == 4,
+           "Finish emits the open QUADLIST primitive and resets PushExec");
+    exec.Finish(sink);
+    Expect(sink.draws.size() == 1, "second Finish after reset is a no-op");
+}
+
+void TestStateChangeFlushesPendingDrawBeforeMutatingState() {
+    struct StatefulSink : MemSink {
+        uint32_t bound_tex = 0;
+        uint32_t blend_on = 0;
+        std::vector<std::pair<uint32_t, uint32_t>> draw_states;
+        void OnMethod(uint32_t m, uint32_t v) override {
+            MemSink::OnMethod(m, v);
+            if (IsWalkableSimpleMethod(m) && m == 0x304) blend_on = v;
+        }
+        void OnDraw(const PushDraw& draw) override {
+            MemSink::OnDraw(draw);
+            draw_states.push_back({bound_tex, blend_on});
+        }
+    };
+
+    StatefulSink sink;
+    PushExec exec;
+    constexpr uint32_t kDev = 0x250000;
+    uint32_t walk = kDev;
+    uint32_t put = kDev;
+
+    auto flush = [&]() {
+        if (put == walk) return;
+        uint32_t begin = walk;
+        walk = put;
+        if (CanDrainPush(begin, put, 0x100000, 0x10000)) exec.Run(sink, begin, put);
+    };
+    auto set_tex = [&](uint32_t tex) {
+        flush();
+        sink.bound_tex = tex;
+    };
+    auto push_words = [&](const std::vector<uint32_t>& words) {
+        sink.WriteStream(put, words);
+        put += uint32_t(words.size()) * 4;
+    };
+
+    set_tex(0x83755000);
+    push_words({
+        PushHeader(0x304, 1), 1,
+        PushHeader(kPushBeginEnd, 1), 8,
+        PushHeader(kPushInlineArray, 4, true), 10, 20, 30, 40,
+        PushHeader(kPushBeginEnd, 1), 0,
+    });
+    // End-of-pass cleanup unbinds the texture; flushing first preserves the bound texture and simple blend state.
+    set_tex(0);
+    flush();
+
+    Expect(sink.draw_states.size() == 1, "state change flushes queued QUADLIST draw once");
+    Expect(sink.draw_states.size() == 1 && sink.draw_states[0].first == 0x83755000 && sink.draw_states[0].second == 1,
+           "queued QUADLIST draw sees pre-cleanup texture and walked simple blend state");
+}
+
+void TestWalkableSimpleMethodsAndArrayDirty() {
+    Expect(IsWalkableSimpleMethod(0x300), "alpha test enable is walkable simple state");
+    Expect(IsWalkableSimpleMethod(0x304), "blend enable is walkable simple state");
+    Expect(IsWalkableSimpleMethod(0x35C), "zwrite enable is walkable simple state");
+    Expect(IsWalkableSimpleMethod(0x1D78), "depth clip control is walkable simple state");
+    Expect(!IsWalkableSimpleMethod(0x260), "pixel combiner alpha inputs are not blindly walked");
+    Expect(!IsWalkableSimpleMethod(0xA60), "pixel combiner constants are not blindly walked");
+    Expect(!IsWalkableSimpleMethod(0x1E60), "pixel combiner count is not blindly walked");
+
+    MemSink sink;
+    PushExec exec;
+    constexpr uint32_t kDev = 0x260000;
+    std::vector<uint32_t> words = {
+        PushHeader(kPushArrayOffset + 4 * 3, 1), 0x02000000,
+        PushHeader(kPushArrayFormat + 4 * 3, 1), 0x00001832,
+    };
+    sink.WriteStream(kDev, words);
+    exec.Run(sink, kDev, kDev + uint32_t(words.size()) * 4);
+    Expect(exec.array_dirty == (1u << 3), "array offset/format sets matching array_dirty bit");
+    exec.ClearArrayDirty();
+    Expect(exec.array_dirty == 0, "ClearArrayDirty clears array_dirty mask");
+}
+
 }  // namespace
 
 int main() {
@@ -141,6 +235,9 @@ int main() {
     TestArrayElementAndDrawArrays();
     TestIdempotentDrain();
     TestWalkContinuesAfterPartialPut();
+    TestFinishFlushesOpenPrimitiveWithoutEndMethod();
+    TestStateChangeFlushesPendingDrawBeforeMutatingState();
+    TestWalkableSimpleMethodsAndArrayDirty();
     if (g_fails) {
         std::printf("%d checks failed\n", g_fails);
         return 1;

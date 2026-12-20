@@ -815,6 +815,27 @@ void ReadFormat(Voice& v, uint32_t wfx) {
     if (v.tag != 1 && v.tag != 0x69) LOG_FIRST(8, "dsound: format tag %X not supported", v.tag);
 }
 
+void SetSync(Voice& v, bool hold) {
+    if (hold && !HAS(IDirectSound_SynchPlayback)) {
+        LOG_FIRST(4, "dsound: synch playback requested without IDirectSound_SynchPlayback HLE, playing immediately");
+        hold = false;
+    }
+    v.sync = hold;
+}
+
+void LogNonSpeakerBins(const Voice& v) {
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < v.nbins; i++) mask |= 1u << (v.bin[i] & 31);
+    if (!(mask & ~0x3Fu)) return;
+    static std::vector<uint32_t> seen;
+    if (seen.size() >= 16) return;
+    uint32_t key = mask ^ (v.stream ? 0x80000000u : 0u) ^ (v.is3d ? 0x40000000u : 0u);
+    if (std::find(seen.begin(), seen.end(), key) != seen.end()) return;
+    seen.push_back(key);
+    LOGI("dsound: voice mixbins mask=%08X n=%u stream=%d 3d=%d ch=%u rate=%u", mask, v.nbins, v.stream ? 1 : 0,
+         v.is3d ? 1 : 0, v.channels, v.rate);
+}
+
 // DSMIXBINS: the voice's bins and their volumes
 void SetBins(Voice& v, uint32_t mixbins) {
     v.nbins = 0;  // none listed: front left and right
@@ -825,6 +846,7 @@ void SetBins(Voice& v, uint32_t mixbins) {
         v.bin_mb[v.bin[i]] = int32_t(R32(pairs + i * 8 + 4));
     }
     v.nbins = uint8_t(n);
+    LogNonSpeakerBins(v);
 }
 // volumes only, the bins stay
 void SetBinVolumes(Voice& v, uint32_t mixbins) {
@@ -867,6 +889,12 @@ void ReadVoiceData(Voice& v, uint32_t data) {
         if (!(flags >> bit & 1)) continue;
         for (uint32_t k = kFirst[bit]; k < kFirst[bit] + kCount[bit]; k++) v.voice_data[k] = R32(data + k * 4);
     }
+    LOG_FIRST(8,
+              "dsound: Set3DVoiceData flags=%02X [1]=%d [2]=%d [3]=%d [4]=%d [5]=%d [6]=%d [7]=%d [8]=%d [9]=%d az=%.1f el=%.1f",
+              flags, int32_t(v.voice_data[1]), int32_t(v.voice_data[2]), int32_t(v.voice_data[3]),
+              int32_t(v.voice_data[4]), int32_t(v.voice_data[5]), int32_t(v.voice_data[6]),
+              int32_t(v.voice_data[7]), int32_t(v.voice_data[8]), int32_t(v.voice_data[9]),
+              std::bit_cast<float>(v.voice_data[10]), std::bit_cast<float>(v.voice_data[11]));
 }
 
 // DSVOICEPROPS: the mix bins and their volumes (unused pairs bin -1 at -10000), pitch, then the 3D voice data
@@ -1252,7 +1280,7 @@ BUFFER(Play, 4) {
     v.playing = true;
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
-    v.sync = a[3] & 4;
+    SetSync(v, (a[3] & 4) != 0);
     return 0;
 }
 BUFFER(Stop, 1) {
@@ -1267,7 +1295,7 @@ BUFFER(StopEx, 4) {
 // (this, flags): 0 resumes, 1 pauses, 2 holds until IDirectSound_SynchPlayback
 BUFFER(Pause, 2) {
     v.paused = a[1] == 1;
-    v.sync = a[1] == 2;
+    SetSync(v, a[1] == 2);
     return 0;
 }
 // envelopes are not played
@@ -1373,7 +1401,10 @@ BUFFER(SetRolloffCurve, 4) {
     for (uint32_t i = 0; a[1] && i < std::min<uint32_t>(a[2], 64); i++) v.curve.push_back(F32(R32(a[1] + i * 4)));
     return 0;
 }
-BUFFER(SetOutputBuffer, 2) { return 0; }  // the voice keeps its own mix bins
+BUFFER(SetOutputBuffer, 2) {
+    if (a[1]) LOG_FIRST(8, "dsound: SetOutputBuffer(%08X -> %08X) ignored (stream=0)", a[0], a[1]);
+    return 0;
+}  // the voice keeps its own mix bins
 BUFFER(AddRef, 1) { return uint32_t(++v.refs); }
 BUFFER(GetVoiceProperties, 2) {
     WriteVoiceProps(v, a[1]);
@@ -1516,13 +1547,13 @@ STREAM(FlushEx, 4) {
 }
 STREAM(Pause, 2) {
     v.paused = a[1] == 1;
-    v.sync = a[1] == 2;
+    SetSync(v, a[1] == 2);
     return 0;
 }
 // (this, time low, time high, flags): takes effect now, the timestamp is not honored
 STREAM(PauseEx, 4) {
     v.paused = a[3] == 1;
-    v.sync = a[3] == 2;
+    SetSync(v, a[3] == 2);
     return 0;
 }
 STREAM(SetVolume, 2) {
@@ -1534,7 +1565,10 @@ STREAM(SetFrequency, 2) {
     return 0;
 }
 STREAM(SetFilter, 2) { return 0; }
-STREAM(SetOutputBuffer, 2) { return 0; }  // the voice keeps its own mix bins
+STREAM(SetOutputBuffer, 2) {
+    if (a[1]) LOG_FIRST(8, "dsound: SetOutputBuffer(%08X -> %08X) ignored (stream=1)", a[0], a[1]);
+    return 0;
+}  // the voice keeps its own mix bins
 STREAM(GetVoiceProperties, 2) {
     WriteVoiceProps(v, a[1]);
     return 0;
