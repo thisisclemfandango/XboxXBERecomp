@@ -278,8 +278,9 @@ void WriteCaptureDrawFields(FILE* f, const State& s, uint64_t vkey) {
     uint32_t sref = s.simple[kMStencilRef >> 2];
     uint32_t adu = s.tss[0][kTssAddressU];
     uint32_t adv = s.tss[0][kTssAddressV];
-    std::fprintf(f, " vsh %016llX blendc %08X atest %u %X %X cullraw %X sten %u %X %X addr %u %u",
-                 (unsigned long long)vkey, blendc, atest, afunc, aref, cull, sten, sfunc, sref, adu, adv);
+    uint32_t cnt = s.simple[kMCountEnable >> 2];
+    std::fprintf(f, " vsh %016llX blendc %08X atest %u %X %X cullraw %X sten %u %X %X addr %u %u cnt %u",
+                 (unsigned long long)vkey, blendc, atest, afunc, aref, cull, sten, sfunc, sref, adu, adv, cnt);
 }
 
 CaptureDiff DiffCapturePixels(const std::vector<uint8_t>& before, const std::vector<uint8_t>& after, uint32_t w,
