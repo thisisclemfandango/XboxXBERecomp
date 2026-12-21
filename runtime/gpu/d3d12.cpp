@@ -30,6 +30,7 @@
 #include <backends/imgui_impl_win32.h>
 
 #include "app/app.h"
+#include "core/audio_diag.h"
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend.h"
@@ -1176,8 +1177,14 @@ ID3DBlob* D3D12Backend::Compile(const std::string& src, const char* entry, const
     ComPtr<ID3DBlob> err;
     PerfScope perf_compile{g_perf.compile};
     g_perf.shaders++;
+    const auto compile_start = std::chrono::steady_clock::now();
     HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry, profile,
                             D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
+    if (diag::Audio()) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - compile_start)
+                            .count();
+        if (audio_diag::LongMs(ms)) LOGI("d3d12: compile ms=%lld profile=%s", static_cast<long long>(ms), profile);
+    }
     if (FAILED(hr)) {
         LOGE("d3d12: %s compile failed: %s", profile, err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
         LOGE("%s", src.c_str());
@@ -1395,7 +1402,13 @@ ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PsoKey& k, ID3DBlob* vs,
     if (k.topo == uint32_t(Topology::Points)) ExpandPoints(d, k.sprite);
     ComPtr<ID3D12PipelineState> pso;
     g_perf.psos++;
+    const auto pso_start = std::chrono::steady_clock::now();
     if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) LOGE("d3d12: pipeline creation failed");
+    if (diag::Audio()) {
+        const auto ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - pso_start).count();
+        if (audio_diag::LongMs(ms)) LOGI("d3d12: pipeline ms=%lld", static_cast<long long>(ms));
+    }
     psos_[h] = pso;
     return pso.Get();
 }
@@ -2594,7 +2607,15 @@ void D3D12Backend::Present(const Surface& front) {
 // the slot is not reused before the caller's wait: the title runs at most one present ahead
 void D3D12Backend::WaitGpuFrame(uint64_t n) {
     uint64_t fence = present_fence_[n % (kFrames + 1)].load();
-    if (fence > fence_->GetCompletedValue()) fence_->SetEventOnCompletion(fence, nullptr);
+    if (fence > fence_->GetCompletedValue()) {
+        const auto start = std::chrono::steady_clock::now();
+        fence_->SetEventOnCompletion(fence, nullptr);
+        if (diag::Audio()) {
+            const auto ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            if (audio_diag::LongMs(ms)) LOGI("d3d12: gpu frame wait ms=%lld", static_cast<long long>(ms));
+        }
+    }
 }
 
 void D3D12Backend::ApplySettings() {

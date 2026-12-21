@@ -23,6 +23,7 @@
 #include <backends/imgui_impl_win32.h>
 
 #include "app/app.h"
+#include "core/audio_diag.h"
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend_common.h"
@@ -1635,8 +1636,14 @@ ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, cons
     if (it != blobs_.end()) return it->second.Get();
     PerfScope perf_compile{g_perf.compile};
     g_perf.shaders++;
+    const auto compile_start = std::chrono::steady_clock::now();
     std::string errors;
     ComPtr<ID3DBlob> code = CompileSpirv(src, entry, profile, errors);
+    if (diag::Audio()) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - compile_start)
+                            .count();
+        if (audio_diag::LongMs(ms)) LOGI("vulkan: compile ms=%lld profile=%s", static_cast<long long>(ms), profile);
+    }
     if (!code) {
         LOGE("vulkan: %s compile failed: %s", profile, errors.c_str());
         LOGE("%s", src.c_str());

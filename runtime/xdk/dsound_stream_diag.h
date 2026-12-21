@@ -9,6 +9,8 @@ inline bool Take(int& left) {
     return true;
 }
 
+inline bool LogEvent(bool diag, int& left) { return diag || Take(left); }
+
 inline bool Starved(bool active, bool ending, bool packets_empty) {
     return active && !ending && packets_empty;
 }
