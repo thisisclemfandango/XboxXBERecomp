@@ -11,6 +11,12 @@ inline bool Perf() {
     return on;
 }
 
+// XBE_AUDIO_DIAG set: every stream status, volume, and headroom write
+inline bool Audio() {
+    static const bool on = std::getenv("XBE_AUDIO_DIAG") != nullptr;
+    return on;
+}
+
 // XBE_CAPTURE_DIR: where F3 saves a frame, empty: F3 does not capture
 inline const std::filesystem::path& CaptureDir() {
     static const std::filesystem::path dir = [] {

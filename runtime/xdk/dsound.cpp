@@ -11,10 +11,12 @@
 #include <vector>
 
 #include "audio/audio.h"
+#include "core/diag.h"
 #include "xbe/xbe.h"
 #include "xdk/dsound.h"
 #include "xdk/dsound_place.h"
 #include "xdk/dsound_route.h"
+#include "xdk/dsound_stream.h"
 #include "xdk/dsound_stream_diag.h"
 #include "xdk/hle.h"
 #include "xdk/dsp_image.h"
@@ -1011,6 +1013,11 @@ uint32_t NewBuffer(uint32_t desc, uint32_t out) {
     v.flags = flags;
     v.mixin = flags & dsound_route::kMixin;
     v.headroom = DefaultHeadroom(flags);
+    if (diag::Audio()) {
+        LOGI("dsound: buffer create obj=%08X flags=%08X headroom=%d", obj, flags, flags & 0x382010 ? 0 : 600);
+    } else {
+        LOG_FIRST(16, "dsound: buffer create obj=%08X flags=%08X headroom=%d", obj, flags, flags & 0x382010 ? 0 : 600);
+    }
     if (bytes) {
         v.data = v.owned = mem::AllocContiguous(bytes, 0, 0xFFFFFFFF, 4);
         v.bytes = v.play_len = v.loop_len = bytes;
@@ -1424,6 +1431,8 @@ BUFFER(Lock, 8) {
 }
 BUFFER(SetVolume, 2) {
     v.volume = Db(int32_t(a[1]));
+    if (diag::Audio()) LOGI("dsound: volume obj=%08X stream=0 mb=%d", v.obj, int32_t(a[1]));
+    else LOG_FIRST(16, "dsound: volume obj=%08X stream=0 mb=%d", v.obj, int32_t(a[1]));
     return 0;
 }
 BUFFER(SetFrequency, 2) {
@@ -1433,6 +1442,8 @@ BUFFER(SetFrequency, 2) {
 BUFFER(SetFilter, 2) { return 0; }
 BUFFER(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
+    if (diag::Audio()) LOGI("dsound: headroom obj=%08X stream=0 mb=%u flags=%08X", v.obj, a[1], v.flags);
+    else LOG_FIRST(16, "dsound: headroom obj=%08X stream=0 mb=%u flags=%08X", v.obj, a[1], v.flags);
     return 0;
 }
 BUFFER(SetMixBinVolumes, kMixBinVolumeArgs) {
@@ -1544,11 +1555,12 @@ static uint32_t NewStream(uint32_t desc, uint32_t out) {
     v.context = R32(desc + 16);
     SetBinsArg(v, R32(desc + 20));
     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
+    v.flags = flags;
     v.headroom = DefaultHeadroom(flags);
     static int create_logs = 16;
-    if (dsound_stream_diag::Take(create_logs)) {
-        LOGI("dsound: stream create obj=%08X tag=%X ch=%u rate=%u max=%u callback=%08X", obj, v.tag, v.channels, v.rate,
-             v.max_packets, v.callback);
+    if (diag::Audio() || dsound_stream_diag::Take(create_logs)) {
+        LOGI("dsound: stream create obj=%08X flags=%08X tag=%X ch=%u rate=%u max=%u callback=%08X headroom=%d", obj, flags,
+             v.tag, v.channels, v.rate, v.max_packets, v.callback, flags & 0x382010 ? 0 : 600);
     }
     W32(out, obj);
     return 0;
@@ -1626,11 +1638,14 @@ STREAM(GetInfo, 2) {
     return 0;
 }
 STREAM(GetStatus, 2) {
-    uint32_t status = v.packets.size() < v.max_packets ? 1u : 0u;  // XMEDIASTATUS_ACCEPT_INPUT
+    uint32_t status = dsound_stream::Status(uint32_t(v.packets.size()), v.max_packets, v.active, v.paused);
     W32(a[1], status);
-    static int status_logs = 32;
+    static int status_logs = 64;
+    static uint32_t last_obj = 0;
     static uint32_t last_status = 0xFFFFFFFFu;
-    if ((status != last_status || status_logs > 0) && dsound_stream_diag::Take(status_logs)) {
+    bool changed = v.obj != last_obj || status != last_status;
+    if (diag::Audio() || (changed && dsound_stream_diag::Take(status_logs))) {
+        last_obj = v.obj;
         last_status = status;
         LOGI("dsound: stream status obj=%08X status=%08X queued=%u max=%u active=%d paused=%d", v.obj, status,
              uint32_t(v.packets.size()), v.max_packets, v.active ? 1 : 0, v.paused ? 1 : 0);
@@ -1698,6 +1713,8 @@ STREAM(PauseEx, 4) {
 }
 STREAM(SetVolume, 2) {
     v.volume = Db(int32_t(a[1]));
+    if (diag::Audio()) LOGI("dsound: volume obj=%08X stream=1 mb=%d", v.obj, int32_t(a[1]));
+    else LOG_FIRST(16, "dsound: volume obj=%08X stream=1 mb=%d", v.obj, int32_t(a[1]));
     return 0;
 }
 STREAM(SetFrequency, 2) {
@@ -1731,6 +1748,8 @@ STREAM(SetLFO, 2) { return 0; }  // modulation is not played, as with SetEG
 HLE_STDCALL(IDirectSoundStream_SetEG, 2) { return 0; }
 STREAM(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
+    if (diag::Audio()) LOGI("dsound: headroom obj=%08X stream=1 mb=%u flags=%08X", v.obj, a[1], v.flags);
+    else LOG_FIRST(16, "dsound: headroom obj=%08X stream=1 mb=%u flags=%08X", v.obj, a[1], v.flags);
     return 0;
 }
 STREAM(SetMixBinVolumes, kMixBinVolumeArgs) {
