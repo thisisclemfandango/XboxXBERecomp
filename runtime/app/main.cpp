@@ -44,8 +44,20 @@ LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
         LOGE("exception %08lX at %p on guest thread %X", r->ExceptionCode, r->ExceptionAddress, t->id);
         if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2) {
             uint64_t va = r->ExceptionInformation[1], g = uint64_t(reinterpret_cast<uintptr_t>(kernel::g_base));
+            uint32_t guest = uint32_t(va - g);
             LOGE("  %s %llX, guest %08llX", r->ExceptionInformation[0] ? "write" : "read", (unsigned long long)va,
-                 (unsigned long long)(va - g));
+                 (unsigned long long)guest);
+            if (guest == 0x8 || guest == 0x18 || guest == 0x1C) {
+                auto log_heap = [](uint32_t obj) {
+                    if (!obj || !kernel::mem::IsCommitted(obj) || !kernel::mem::IsCommitted(obj + 8)) return;
+                    uint32_t array = kernel::R32(obj);
+                    uint32_t count = kernel::R32(obj + 8);
+                    uint32_t node = array && kernel::mem::IsCommitted(array) ? kernel::R32(array) : 0;
+                    LOGE("  xact heap %08X array=%08X count=%u node0=%08X", obj, array, count, node);
+                };
+                log_heap(t->ctx->ebx);
+                if (t->ctx->esi != t->ctx->ebx) log_heap(t->ctx->esi);
+            }
         }
         kernel::LogGuestStack(*t->ctx, 256);
     }
