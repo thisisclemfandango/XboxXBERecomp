@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "app/app.h"
+#include "core/audio_diag.h"
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend.h"
@@ -485,6 +486,10 @@ private:
         if (why) {
             g_perf_waits++;
             if (diag::Perf()) LOG_FIRST(32, "render thread: the title waited %.2f ms for a %s", ns / 1e6, why);
+        }
+        if (diag::Audio() && audio_diag::LongMs(int64_t(ns / 1000000))) {
+            static const char* kWait[] = {"read-back", "resource", "fence", "flush", "copy", "frame"};
+            LOGI("render thread: wait ms=%lld kind=%s", static_cast<long long>(ns / 1000000), kWait[size_t(kind)]);
         }
     }
 

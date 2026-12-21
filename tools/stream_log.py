@@ -11,6 +11,12 @@ def main() -> int:
     keys = (
         "dsound: stream",
         "dsound: voice mixbins",
+        "render thread: wait",
+        "d3d12: compile",
+        "d3d12: pipeline",
+        "d3d12: gpu frame wait",
+        "d3d11: compile",
+        "vulkan: compile",
         "Music.DVDxwb",
         "Voice_English.DVDxwb",
         "MA2_DIAG_CRASH: exception",

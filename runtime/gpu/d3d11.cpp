@@ -29,6 +29,7 @@
 #include <backends/imgui_impl_win32.h>
 
 #include "app/app.h"
+#include "core/audio_diag.h"
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend_common.h"
@@ -700,8 +701,14 @@ ID3DBlob* D3D11Backend::Compile(const std::string& src, const char* entry, const
     ComPtr<ID3DBlob> err;
     PerfScope perf_compile{g_perf.compile};
     g_perf.shaders++;
+    const auto compile_start = std::chrono::steady_clock::now();
     HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry, profile,
                             D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
+    if (diag::Audio()) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - compile_start)
+                            .count();
+        if (audio_diag::LongMs(ms)) LOGI("d3d11: compile ms=%lld profile=%s", static_cast<long long>(ms), profile);
+    }
     if (FAILED(hr)) {
         LOGE("d3d11: %s compile failed: %s", profile, err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
         LOGE("%s", src.c_str());

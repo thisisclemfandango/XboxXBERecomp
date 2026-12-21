@@ -23,6 +23,10 @@ int main() {
     Expect(dsound_stream_diag::Take(left), "second log slot is taken");
     Expect(!dsound_stream_diag::Take(left), "a spent log budget stays quiet");
     Expect(left == 0, "a spent log budget stays at zero");
+    Expect(dsound_stream_diag::LogEvent(true, left), "audio diag logs a stream event after the budget is spent");
+    Expect(!dsound_stream_diag::LogEvent(false, left), "without audio diag a spent budget stays quiet");
+    int fresh = 1;
+    Expect(dsound_stream_diag::LogEvent(false, fresh), "without audio diag the first stream event is logged");
 
     Expect(dsound_stream_diag::Starved(true, false, true), "an active stream with no packets is starved");
     Expect(!dsound_stream_diag::Starved(false, false, true), "a quiet stream is not starved");

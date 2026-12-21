@@ -383,9 +383,9 @@ void Complete(Voice& v, Packet& pk, uint32_t status) {
     if (pk.status_ptr) W32(pk.status_ptr, status);
     v.packets_done++;
     static int complete_logs = 32;
-    if (dsound_stream_diag::Take(complete_logs)) {
-        LOGI("dsound: stream complete obj=%08X size=%u status=%08X done=%u queued=%u", v.obj, pk.size, status,
-             v.packets_done, uint32_t(v.packets.size()));
+    if (dsound_stream_diag::LogEvent(diag::Audio(), complete_logs)) {
+        LOGI("dsound: stream complete obj=%08X size=%u status=%08X done=%u queued=%u status_ptr=%08X", v.obj, pk.size,
+             status, v.packets_done, uint32_t(v.packets.size()), pk.status_ptr);
     }
     if (v.callback) {
         g_done.push_back({v.obj, v.callback, v.context, pk.context, status});
@@ -901,12 +901,12 @@ void LogNonSpeakerBins(const Voice& v) {
     for (uint32_t i = 0; i < v.nbins; i++) mask |= 1u << (v.bin[i] & 31);
     if (!(mask & ~0x3Fu)) return;
     static std::vector<uint32_t> seen;
-    if (seen.size() >= 16) return;
-    uint32_t key = mask ^ (v.stream ? 0x80000000u : 0u) ^ (v.is3d ? 0x40000000u : 0u);
+    if (!diag::Audio() && seen.size() >= 16) return;
+    uint32_t key = diag::Audio() ? v.obj : mask ^ (v.stream ? 0x80000000u : 0u) ^ (v.is3d ? 0x40000000u : 0u);
     if (std::find(seen.begin(), seen.end(), key) != seen.end()) return;
     seen.push_back(key);
-    LOGI("dsound: voice mixbins mask=%08X n=%u stream=%d 3d=%d ch=%u rate=%u", mask, v.nbins, v.stream ? 1 : 0,
-         v.is3d ? 1 : 0, v.channels, v.rate);
+    LOGI("dsound: voice mixbins obj=%08X mask=%08X n=%u stream=%d 3d=%d ch=%u rate=%u", v.obj, mask, v.nbins,
+         v.stream ? 1 : 0, v.is3d ? 1 : 0, v.channels, v.rate);
 }
 
 // DSMIXBINS: the voice's bins and their volumes
@@ -1507,6 +1507,7 @@ void SetOutput(Voice& v, uint32_t output) {
 
 BUFFER(SetOutputBuffer, 2) {
     SetOutput(v, a[1]);
+    if (diag::Audio()) LOGI("dsound: buffer output obj=%08X target=%08X", v.obj, a[1]);
     return 0;
 }
 BUFFER(AddRef, 1) { return uint32_t(++v.refs); }
@@ -1625,7 +1626,7 @@ STREAM(SetFormat, 2) {
 STREAM(Release, 1) {
     if (--v.refs > 0) return uint32_t(v.refs);
     static int release_logs = 16;
-    if (dsound_stream_diag::Take(release_logs)) {
+    if (dsound_stream_diag::LogEvent(diag::Audio(), release_logs)) {
         LOGI("dsound: stream release obj=%08X done=%u underruns=%u queued=%u", v.obj, v.packets_done, v.underruns,
              uint32_t(v.packets.size()));
     }
@@ -1674,9 +1675,11 @@ STREAM(Process, 3) {
     v.packets.push_back(pk);
     static int process_logs = 32;
     static int refill_logs = 16;
-    if ((refill && dsound_stream_diag::Take(refill_logs)) || dsound_stream_diag::Take(process_logs)) {
-        LOGI("dsound: stream process obj=%08X size=%u queued=%u active=%d refill=%d", v.obj, pk.size,
-             uint32_t(v.packets.size()), v.active ? 1 : 0, refill ? 1 : 0);
+    if (diag::Audio() || (refill && dsound_stream_diag::Take(refill_logs)) ||
+        dsound_stream_diag::Take(process_logs)) {
+        LOGI("dsound: stream process obj=%08X size=%u queued=%u active=%d refill=%d status_ptr=%08X completed_ptr=%08X",
+             v.obj, pk.size, uint32_t(v.packets.size()), v.active ? 1 : 0, refill ? 1 : 0, pk.status_ptr,
+             pk.completed_ptr);
     }
     if (!v.active) v.has_gain = false;  // after going quiet a stream starts its levels fresh
     v.active = true;
@@ -1685,7 +1688,7 @@ STREAM(Process, 3) {
 }
 STREAM(Discontinuity, 1) {
     static int disc_logs = 16;
-    if (dsound_stream_diag::Take(disc_logs)) {
+    if (dsound_stream_diag::LogEvent(diag::Audio(), disc_logs)) {
         LOGI("dsound: stream discontinuity obj=%08X queued=%u active=%d", v.obj, uint32_t(v.packets.size()),
              v.active ? 1 : 0);
     }
@@ -1695,7 +1698,7 @@ STREAM(Discontinuity, 1) {
 }
 STREAM(Flush, 1) {
     static int flush_logs = 16;
-    if (dsound_stream_diag::Take(flush_logs)) {
+    if (dsound_stream_diag::LogEvent(diag::Audio(), flush_logs)) {
         LOGI("dsound: stream flush obj=%08X queued=%u active=%d", v.obj, uint32_t(v.packets.size()), v.active ? 1 : 0);
     }
     FlushStream(v);
@@ -1703,7 +1706,7 @@ STREAM(Flush, 1) {
 }
 STREAM(FlushEx, 4) {
     static int flushex_logs = 32;
-    if (dsound_stream_diag::Take(flushex_logs)) {
+    if (dsound_stream_diag::LogEvent(diag::Audio(), flushex_logs)) {
         LOGI("dsound: stream flushex obj=%08X time=%08X%08X flags=%08X queued=%u active=%d", v.obj, a[2], a[1], a[3],
              uint32_t(v.packets.size()), v.active ? 1 : 0);
     }
@@ -1714,12 +1717,14 @@ STREAM(FlushEx, 4) {
 STREAM(Pause, 2) {
     v.paused = a[1] == 1;
     SetSync(v, a[1] == 2);
+    if (diag::Audio()) LOGI("dsound: stream pause obj=%08X paused=%d mode=%u", v.obj, v.paused ? 1 : 0, a[1]);
     return 0;
 }
 // (this, time low, time high, flags): takes effect now, the timestamp is not honored
 STREAM(PauseEx, 4) {
     v.paused = a[3] == 1;
     SetSync(v, a[3] == 2);
+    if (diag::Audio()) LOGI("dsound: stream pauseex obj=%08X paused=%d flags=%u", v.obj, v.paused ? 1 : 0, a[3]);
     return 0;
 }
 STREAM(SetVolume, 2) {
@@ -1736,6 +1741,7 @@ STREAM(SetFrequency, 2) {
 STREAM(SetFilter, 2) { return 0; }
 STREAM(SetOutputBuffer, 2) {
     SetOutput(v, a[1]);
+    if (diag::Audio()) LOGI("dsound: stream output obj=%08X target=%08X", v.obj, a[1]);
     return 0;
 }
 STREAM(GetVoiceProperties, 2) {
