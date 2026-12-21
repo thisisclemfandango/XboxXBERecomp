@@ -164,6 +164,12 @@ void TestWriteCaptureFieldsAndInputs() {
     s.simple[kMAlphaTestEnable >> 2] = 1;
     s.simple[kMAlphaFunc >> 2] = 0x204;
     s.simple[kMAlphaRef >> 2] = 0x80;
+    s.rs[kRsCullMode] = 0x900;
+    s.rs[kRsStencilEnable] = 1;
+    s.simple[kMStencilFunc >> 2] = 0x203;
+    s.simple[kMStencilRef >> 2] = 0x12;
+    s.tss[0][kTssAddressU] = 1;
+    s.tss[0][kTssAddressV] = 3;
     s.vsc[58] = {0, 0, 0, 0};
     s.vsc[59] = {1.5f, 2.5f, 3.5f, 4.5f};
 
@@ -184,6 +190,30 @@ void TestWriteCaptureFieldsAndInputs() {
     Expect(verts == 4, "inputs emit four verts");
     Expect(text.find("\n     c-38 0 0 0 0") != std::string::npos, "inputs emit c-38 zeros");
     Expect(text.find("\n     c-37 1.5 2.5 3.5 4.5") != std::string::npos, "inputs emit c-37");
+    Expect(text.find("cullraw 900") != std::string::npos, "fields emit raw cull mode");
+    Expect(text.find("sten 1 203 12") != std::string::npos, "fields emit stencil enable, func, and ref");
+    Expect(text.find("addr 1 3") != std::string::npos, "fields emit stage 0 address modes");
+}
+
+void TestCaptureDiff() {
+    std::vector<uint8_t> before(2 * 2 * 4, 0);
+    std::vector<uint8_t> after = before;
+    after[(1 * 2 + 1) * 4 + 2] = 40;
+    CaptureDiff d = DiffCapturePixels(before, after, 2, 2);
+    Expect(d.changed == 1 && d.pixels == 4, "diff counts the changed pixel");
+    Expect(d.x0 == 1 && d.y0 == 1 && d.x1 == 1 && d.y1 == 1, "diff bbox is the changed pixel");
+    Expect(d.mean_abs > 13.0 && d.mean_abs < 14.0, "diff mean is the changed pixel's RGB delta");
+
+    FILE* f = std::tmpfile();
+    Expect(f != nullptr, "tmpfile for capture diff");
+    if (!f) return;
+    WriteCaptureDiff(f, 95, d);
+    std::string text = ReadAll(f);
+    std::fclose(f);
+    Expect(text.find("pix 0095 changed 1/4 bbox (1,1)-(1,1)") != std::string::npos, "diff line names the draw and bbox");
+
+    CaptureDiff same = DiffCapturePixels(before, before, 2, 2);
+    Expect(same.changed == 0, "identical frames change no pixels");
 }
 
 }  // namespace
@@ -194,6 +224,7 @@ int main() {
     TestConvertedPackedFollowsIndices();
     TestBgraUnorm();
     TestWriteCaptureFieldsAndInputs();
+    TestCaptureDiff();
     if (g_fails) {
         std::printf("%d checks failed\n", g_fails);
         return 1;

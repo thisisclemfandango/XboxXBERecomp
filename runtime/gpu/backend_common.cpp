@@ -833,10 +833,12 @@ void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const Pso
     WriteCaptureDrawFields(cap.file, s, vkey);
 }
 
-// every draw: decoded verts and c-38/c-37; small draws also dump nonzero constants; then ends the line
+// every draw: decoded verts, c-38/c-37, nonzero constants, and pixel constants
 void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t count, const DrawConstants& c) {
     WriteCaptureDrawInputs(cap.file, s, a);
-    if (count <= kQuadVertices) CaptureInputs(cap, s, c);
+    CaptureInputs(cap, s, c);
+    bool clamp = AnyStageWraps(s) && UnitTexcoords(a) && !ProgramMovesTexcoords(s);
+    fprintf(cap.file, "\n     clamp %u count %u", clamp ? 1u : 0u, count);
     fputc('\n', cap.file);
 }
 

@@ -34,6 +34,7 @@
 #include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/backend_common.h"
+#include "gpu/capture_diag.h"
 #include "gpu/blend_factor.h"
 #include "gpu/ext.h"
 #include "gpu/shaders.h"
@@ -358,7 +359,10 @@ private:
     ComPtr<ID3D12Resource> Shrink(ID3D12Resource* src, D3D12_RESOURCE_STATES& st, DXGI_FORMAT fmt, uint32_t w,
                                   uint32_t h, const ShrinkOptions& o = {});
     bool ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::vector<uint8_t>& out);
-    void CapStep(const Surface& rt);
+    void CapStep(const Surface& rt, const Surface& zs);
+    bool CapPixels(Target& t, std::vector<uint8_t>& px);
+    void CapNoteBegin(Target& t);
+    void CapNoteEnd(Target& t);
     // a resource CapSave shrinks to w x h and writes, in state *state, colour times mul
     struct CapImage {
         ID3D12Resource* res;
@@ -493,6 +497,11 @@ private:
     bool gamma_ = false;
     Target* bound_rt_ = nullptr;
     Target* bound_ds_ = nullptr;
+    Surface cap_zs_{};
+    std::vector<uint8_t> cap_px_;
+    uint32_t cap_px_rt_ = 0;
+    uint32_t cap_px_w_ = 0;
+    uint32_t cap_px_h_ = 0;
     Target* draw_rt_ = nullptr;  // the draw's targets, the bound ones go when a texture's copy is drawn
     Target* draw_ds_ = nullptr;
     uint32_t guest_w_ = 640;
@@ -2067,7 +2076,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     }
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
-    if (cap_.file) CapStep(s.rt);
+    if (cap_.file) CapStep(s.rt, s.zs);
     if (DepthCopy(s)) return;
     DrawEnd draw_end{ext_};
     if (ext_) ext_->BeginDraw(s);
@@ -2126,8 +2135,10 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
 
     // geometry, counted while the title runs a visibility test
     uint32_t query = BeginCountedDraw(s);
+    if (cap_.file && bound_rt_) CapNoteBegin(*bound_rt_);
     DrawGeometry(a);
     EndCountedDraw(query);
+    if (cap_.file && bound_rt_) CapNoteEnd(*bound_rt_);
 }
 
 // rs: the rects buffer, reused across targets
@@ -2205,12 +2216,13 @@ void D3D12Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
                          uint32_t stencil) {
     PerfScope perf_clear{g_perf.clear};
     if (cap_.file) {
-        CapStep(s.rt);
+        CapStep(s.rt, s.zs);
         fprintf(cap_.file, "%04u clear rt %08X ds %08X flags %X color %08X z %.3f\n", cap_.i++, s.rt.data, s.zs.data,
                 flags, color, z);
     }
     Target* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
     Target* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
+    if (cap_.file && rt) CapNoteBegin(*rt);
     uint32_t gw;
     uint32_t gh;
     SurfaceSize(rt ? s.rt : s.zs, gw, gh);
@@ -2221,6 +2233,7 @@ void D3D12Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
         ClearTarget(*t, s, c, rs);
         t->written = ++writes_;
     }
+    if (cap_.file && rt) CapNoteEnd(*rt);
 }
 
 // one Blit per rect: for formats that differ
@@ -2367,7 +2380,7 @@ bool D3D12Backend::ResizeBackBuffers(uint32_t w, uint32_t h, DXGI_FORMAT fmt, DX
 }
 
 void D3D12Backend::FinishCapture(const Surface& front) {
-    CapStep(Surface{});
+    CapStep(Surface{}, Surface{});
     if (Target* f = FindTarget(front, false)) CapSave(*f, "final");
     for (auto& t : cap_tex_) {
         char name[32];
@@ -2810,10 +2823,36 @@ bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::ve
     return true;
 }
 
+bool D3D12Backend::CapPixels(Target& t, std::vector<uint8_t>& px) {
+    DXGI_FORMAT fmt = t.depth ? kDepthRead : t.fmt;
+    float mul = t.depth ? 1 : t.range;
+    ComPtr<ID3D12Resource> down = Shrink(t.res.Get(), t.state, fmt, t.gw, t.gh, {.mul = mul});
+    return down && ReadBack(down.Get(), t.gw, t.gh, px);
+}
+
 void D3D12Backend::CapSave(const CapImage& img, const char* name) {
     ComPtr<ID3D12Resource> down = Shrink(img.res, *img.state, img.fmt, img.w, img.h, {.mul = img.mul});
     std::vector<uint8_t> px;
     if (down && ReadBack(down.Get(), img.w, img.h, px)) WriteBmp(cap_, name, px, img.w, img.h);
+}
+
+void D3D12Backend::CapNoteBegin(Target& t) {
+    if (t.depth) return;
+    if (cap_px_rt_ == t.data && cap_px_w_ == t.gw && cap_px_h_ == t.gh && !cap_px_.empty()) return;
+    cap_px_.clear();
+    cap_px_rt_ = 0;
+    if (!CapPixels(t, cap_px_)) return;
+    cap_px_rt_ = t.data;
+    cap_px_w_ = t.gw;
+    cap_px_h_ = t.gh;
+}
+
+void D3D12Backend::CapNoteEnd(Target& t) {
+    if (t.depth || cap_px_.empty() || cap_px_rt_ != t.data) return;
+    std::vector<uint8_t> px;
+    if (!CapPixels(t, px)) return;
+    WriteCaptureDiff(cap_.file, cap_.i ? cap_.i - 1 : 0, DiffCapturePixels(cap_px_, px, cap_px_w_, cap_px_h_));
+    cap_px_.swap(px);
 }
 
 void D3D12Backend::CapSave(Target& t, const char* name) {
@@ -2823,7 +2862,7 @@ void D3D12Backend::CapSave(Target& t, const char* name) {
 }
 
 // the frame moves to another target: save the one it leaves
-void D3D12Backend::CapStep(const Surface& rt) {
+void D3D12Backend::CapStep(const Surface& rt, const Surface& zs) {
     uint32_t d = rt.header ? mem::VirtualFromPhysical(rt.data) : 0;
     if (d == cap_.rt) return;
     auto it = targets_.find(TargetMapKey(cap_.rt, false));
@@ -2832,13 +2871,15 @@ void D3D12Backend::CapStep(const Surface& rt) {
         snprintf(name, sizeof(name), "%04u_%08X", cap_.i, cap_.rt);
         CapSave(it->second, name);
     }
-    auto z = targets_.find(TargetMapKey(cap_.rt, true));
-    if (cap_.rt && z != targets_.end()) {
+    if (Target* z = FindTarget(cap_zs_, true)) {
         char name[32];
-        snprintf(name, sizeof(name), "%04u_%08X_z", cap_.i, cap_.rt);
-        CapSave(z->second, name);
+        snprintf(name, sizeof(name), "%04u_%08X_z", cap_.i, z->data);
+        CapSave(*z, name);
     }
     cap_.rt = d;
+    cap_zs_ = zs;
+    cap_px_.clear();
+    cap_px_rt_ = 0;
 }
 
 void D3D12Backend::Capture(Target& t, const char* tag, float mul) {
