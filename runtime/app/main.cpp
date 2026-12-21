@@ -49,10 +49,10 @@ LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
                  (unsigned long long)guest);
             if (guest == 0x8 || guest == 0x18 || guest == 0x1C) {
                 auto log_heap = [](uint32_t obj) {
-                    if (!obj || !kernel::mem::IsCommitted(obj) || !kernel::mem::IsCommitted(obj + 8)) return;
+                    if (!obj || !mem::IsCommitted(obj) || !mem::IsCommitted(obj + 8)) return;
                     uint32_t array = kernel::R32(obj);
                     uint32_t count = kernel::R32(obj + 8);
-                    uint32_t node = array && kernel::mem::IsCommitted(array) ? kernel::R32(array) : 0;
+                    uint32_t node = array && mem::IsCommitted(array) ? kernel::R32(array) : 0;
                     LOGE("  xact heap %08X array=%08X count=%u node0=%08X", obj, array, count, node);
                 };
                 log_heap(t->ctx->ebx);
