@@ -5,6 +5,8 @@
 #include <ctime>
 
 #include "app/app.h"
+#include "core/audio_diag.h"
+#include "core/diag.h"
 #include "kernel/crypto.h"
 #include "kernel/exports.h"
 #include "xbe/xbe.h"
@@ -252,6 +254,9 @@ KERNEL_EXPORT(127, KeQueryPerformanceFrequency, 0) {
 KERNEL_EXPORT(151, KeStallExecutionProcessor, 1) {
     auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(a[0]);
     while (std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    if (diag::Audio() && audio_diag::LongStallUs(a[0])) {
+        LOG_FIRST(32, "kernel: stall us=%u", a[0]);
+    }
     return 0;
 }
 
@@ -269,12 +274,27 @@ KERNEL_EXPORT(99, KeDelayExecutionThread, 3) {
         std::this_thread::yield();
         return kSuccess;
     }
+    const bool watch = diag::Audio();
+    const auto start = watch ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    uint32_t status = kSuccess;
     while (now() < deadline) {
         int64_t left = deadline - now();
         std::this_thread::sleep_for(std::chrono::nanoseconds(std::min<int64_t>(left, 2000000)));
-        if (alertable && t && RunApcs(*t)) return kUserApc;
+        if (alertable && t && RunApcs(*t)) {
+            status = kUserApc;
+            break;
+        }
     }
-    return kSuccess;
+    if (watch) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        static int left_logs = 64;
+        if (audio_diag::LongMs(ms) && left_logs > 0) {
+            left_logs--;
+            LOGI("kernel: delay ms=%lld interval=%lld status=%08X", static_cast<long long>(ms), static_cast<long long>(interval),
+                 status);
+        }
+    }
+    return status;
 }
 
 static int64_t DaysFromCivil(int64_t y, unsigned m, unsigned d) {
