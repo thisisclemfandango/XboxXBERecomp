@@ -747,7 +747,8 @@ void D3D12Backend::Begin() {
 void D3D12Backend::Submit(bool wait) {
     last_vsc_gpu_ = 0;
     last_dc_gpu_ = 0;
-    cl_->Close();
+    HRESULT closed = cl_->Close();
+    if (FAILED(closed)) LOGE("d3d12: command list close failed %08X", unsigned(closed));
     ID3D12CommandList* lists[] = {cl_.Get()};
     queue_->ExecuteCommandLists(1, lists);
     queue_->Signal(fence_.Get(), ++fence_value_);
@@ -2084,42 +2085,50 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     if (!AssembleDraw(s, prim, start, count, indices, a)) return;
     // past the ring every upload is a buffer of its own: seconds lost on a frame that draws a whole level once
     if (CurrentFrame().used > kUploadSize - kUploadReserve) Submit(true);
-    if (!BindTargets(s)) return;
-    if (ext_ && ext_->Bound(*this, s, bound_rt_, bound_ds_, a.pretransformed) && !BindTargets(s)) return;
 
-    // vertex shader
-    DrawShaders sh = ClassifyShaders(s, a, count);
-    if (sh.prog) EnsureProgramHash(s);
-    sh.vkey = VertexKey(s, a, sh);
-    EnsureVertexShader(s, a, sh);
-
-    // stage textures, then the pixel shader made for them
+    DrawShaders sh{};
     DrawTextures stages;
-    if (!BindStageTexturesAndTargets(s, stages)) return;
-    PixelKey pk = MakePixelKey(s, stages.info);
-    pk.quad = sh.quad;
-    sh.pkey = Hash(&pk, sizeof(pk));
-    EnsurePixelShader(pk, sh);
-    if (!sh.vs_code || !sh.ps_code) return;
-
-    // pipeline
-    PsoKey k;
-    BuildPipelineKey(s, a, sh.vh, sh.ph, k);
-    k.sprite = sh.sprite;
-    ID3D12PipelineState* pso = EnsurePipeline(k, sh.vs_code, sh.ps_code);
-    if (!pso) return;
-    if (ext_) binds_ = {};  // the extension may set anything
-    if (pso != binds_.pso) cl_->SetPipelineState(pso);
-    binds_.pso = pso;
-
-    // constants
-    GuestExtent size;
-    SurfaceSize(bound_rt_ ? s.rt : s.zs, size.w, size.h);
+    PixelKey pk{};
+    PsoKey k{};
+    ID3D12PipelineState* pso = nullptr;
+    GuestExtent size{};
     DrawConstants c{};
-    UploadConstants(s, sh, k, stages, size, c);
-    if (ext_) binds_ = {};
-    // a z buffer draw into a w buffer (HUD quads) leaves its scale alone
-    if (bound_ds_ && k.zwrite && c.zparams[0] > 0) bound_ds_->wscale = c.zparams[0];
+    bool compiled = false;
+    auto record = [&]() {
+        if (!BindTargets(s)) return false;
+        if (ext_ && ext_->Bound(*this, s, bound_rt_, bound_ds_, a.pretransformed) && !BindTargets(s)) return false;
+        if (!compiled) {
+            sh = ClassifyShaders(s, a, count);
+            if (sh.prog) EnsureProgramHash(s);
+            sh.vkey = VertexKey(s, a, sh);
+            EnsureVertexShader(s, a, sh);
+        }
+        if (!BindStageTexturesAndTargets(s, stages)) return false;
+        if (!compiled) {
+            pk = MakePixelKey(s, stages.info);
+            pk.quad = sh.quad;
+            sh.pkey = Hash(&pk, sizeof(pk));
+            EnsurePixelShader(pk, sh);
+            if (!sh.vs_code || !sh.ps_code) return false;
+            BuildPipelineKey(s, a, sh.vh, sh.ph, k);
+            k.sprite = sh.sprite;
+            pso = EnsurePipeline(k, sh.vs_code, sh.ps_code);
+            if (!pso) return false;
+            compiled = true;
+        }
+        if (ext_) binds_ = {};
+        if (pso != binds_.pso) cl_->SetPipelineState(pso);
+        binds_.pso = pso;
+        SurfaceSize(bound_rt_ ? s.rt : s.zs, size.w, size.h);
+        UploadConstants(s, sh, k, stages, size, c);
+        if (ext_) binds_ = {};
+        if (bound_ds_ && k.zwrite && c.zparams[0] > 0) bound_ds_->wscale = c.zparams[0];
+        SetTextureViewsAndSamplers(s, a, stages);
+        SetViewportScissor(s, size.w);
+        SetBlendFactorStencilRef(s);
+        return true;
+    };
+    if (!record()) return;
 
     if (cap_.file) {
         WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c, sh.vkey);
@@ -2128,17 +2137,15 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         CaptureShaders(cap_, s, a, sh, pk);
     }
 
-    // texture views and samplers, viewport and scissor, blend factor and stencil reference
-    SetTextureViewsAndSamplers(s, a, stages);
-    SetViewportScissor(s, size.w);
-    SetBlendFactorStencilRef(s);
-
-    // geometry, counted while the title runs a visibility test
+    Target* cap_rt = cap_.file ? bound_rt_ : nullptr;
+    if (cap_rt) {
+        CapNoteBegin(*cap_rt);
+        if (!bound_rt_ && !record()) return;
+    }
     uint32_t query = BeginCountedDraw(s);
-    if (cap_.file && bound_rt_) CapNoteBegin(*bound_rt_);
     DrawGeometry(a);
     EndCountedDraw(query);
-    if (cap_.file && bound_rt_) CapNoteEnd(*bound_rt_);
+    if (cap_rt) CapNoteEnd(*cap_rt);
 }
 
 // rs: the rects buffer, reused across targets
@@ -2816,7 +2823,11 @@ bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::ve
     cl_->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
     Flush();
     uint8_t* p = nullptr;
-    rb->Map(0, nullptr, reinterpret_cast<void**>(&p));
+    HRESULT hr = rb->Map(0, nullptr, reinterpret_cast<void**>(&p));
+    if (FAILED(hr) || !p) {
+        LOGE("d3d12: read-back map failed %08X, device %08X", unsigned(hr), unsigned(dev_->GetDeviceRemovedReason()));
+        return false;
+    }
     out.resize(size_t(w) * h * 4);
     for (uint32_t y = 0; y < h; y++) std::memcpy(&out[size_t(y) * w * 4], p + size_t(y) * fp.Footprint.RowPitch, w * 4);
     rb->Unmap(0, nullptr);

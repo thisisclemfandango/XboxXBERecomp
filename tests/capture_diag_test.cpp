@@ -170,6 +170,7 @@ void TestWriteCaptureFieldsAndInputs() {
     s.simple[kMStencilRef >> 2] = 0x12;
     s.tss[0][kTssAddressU] = 1;
     s.tss[0][kTssAddressV] = 3;
+    s.simple[kMCountEnable >> 2] = 1;
     s.vsc[58] = {0, 0, 0, 0};
     s.vsc[59] = {1.5f, 2.5f, 3.5f, 4.5f};
 
@@ -193,6 +194,7 @@ void TestWriteCaptureFieldsAndInputs() {
     Expect(text.find("cullraw 900") != std::string::npos, "fields emit raw cull mode");
     Expect(text.find("sten 1 203 12") != std::string::npos, "fields emit stencil enable, func, and ref");
     Expect(text.find("addr 1 3") != std::string::npos, "fields emit stage 0 address modes");
+    Expect(text.find("cnt 1") != std::string::npos, "fields emit visibility count enable");
 }
 
 void TestCaptureDiff() {
