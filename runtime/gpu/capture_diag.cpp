@@ -1,6 +1,7 @@
 #include "gpu/capture_diag.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace gpu {
@@ -271,8 +272,50 @@ void WriteCaptureDrawFields(FILE* f, const State& s, uint64_t vkey) {
     uint32_t atest = s.simple[kMAlphaTestEnable >> 2] != 0;
     uint32_t afunc = s.simple[kMAlphaFunc >> 2];
     uint32_t aref = s.simple[kMAlphaRef >> 2];
-    std::fprintf(f, " vsh %016llX blendc %08X atest %u %X %X", (unsigned long long)vkey, blendc, atest, afunc,
-                 aref);
+    uint32_t cull = s.rs[kRsCullMode];
+    uint32_t sten = s.rs[kRsStencilEnable] != 0;
+    uint32_t sfunc = s.simple[kMStencilFunc >> 2];
+    uint32_t sref = s.simple[kMStencilRef >> 2];
+    uint32_t adu = s.tss[0][kTssAddressU];
+    uint32_t adv = s.tss[0][kTssAddressV];
+    std::fprintf(f, " vsh %016llX blendc %08X atest %u %X %X cullraw %X sten %u %X %X addr %u %u",
+                 (unsigned long long)vkey, blendc, atest, afunc, aref, cull, sten, sfunc, sref, adu, adv);
+}
+
+CaptureDiff DiffCapturePixels(const std::vector<uint8_t>& before, const std::vector<uint8_t>& after, uint32_t w,
+                              uint32_t h) {
+    CaptureDiff d;
+    d.pixels = w * h;
+    if (before.size() < size_t(d.pixels) * 4 || after.size() < size_t(d.pixels) * 4) return d;
+    double sum = 0;
+    for (uint32_t y = 0; y < h; y++) {
+        for (uint32_t x = 0; x < w; x++) {
+            size_t i = (size_t(y) * w + x) * 4;
+            int dr = std::abs(int(after[i + 2]) - int(before[i + 2]));
+            int dg = std::abs(int(after[i + 1]) - int(before[i + 1]));
+            int db = std::abs(int(after[i]) - int(before[i]));
+            int da = std::abs(int(after[i + 3]) - int(before[i + 3]));
+            if (!(dr | dg | db | da)) continue;
+            if (!d.changed) d.x0 = d.x1 = int(x), d.y0 = d.y1 = int(y);
+            d.x0 = std::min(d.x0, int(x));
+            d.y0 = std::min(d.y0, int(y));
+            d.x1 = std::max(d.x1, int(x));
+            d.y1 = std::max(d.y1, int(y));
+            sum += (dr + dg + db) / 3.0;
+            d.changed++;
+        }
+    }
+    if (d.changed) d.mean_abs = sum / d.changed;
+    return d;
+}
+
+void WriteCaptureDiff(FILE* f, uint32_t draw, const CaptureDiff& d) {
+    if (!d.changed) {
+        std::fprintf(f, "     pix %04u changed 0/%u\n", draw, d.pixels);
+        return;
+    }
+    std::fprintf(f, "     pix %04u changed %u/%u bbox (%d,%d)-(%d,%d) mean %.3f\n", draw, d.changed, d.pixels, d.x0,
+                 d.y0, d.x1, d.y1, d.mean_abs);
 }
 
 void WriteCaptureDrawInputs(FILE* f, const State& s, const Assembled& a) {

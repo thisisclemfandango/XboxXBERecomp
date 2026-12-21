@@ -370,7 +370,7 @@ private:
     // F3 capture: a view CapSave shrinks to w x h and writes, colour times mul
     void CapSave(ID3D11ShaderResourceView* srv, uint32_t w, uint32_t h, float mul, const char* name);
     void CapSave(Target& t, const char* name);
-    void CapStep(const Surface& rt);
+    void CapStep(const Surface& rt, const Surface& zs);
 
     ComPtr<IDXGIFactory2> factory_;
     ComPtr<ID3D11Device> dev_;
@@ -479,6 +479,7 @@ private:
     ComPtr<ID3D11Query> idle_;  // Flush waits for it
 
     CaptureLog cap_;
+    Surface cap_zs_{};
     struct CapTex {
         ComPtr<ID3D11ShaderResourceView> srv;
         uint32_t data;
@@ -1498,7 +1499,7 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     }
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
-    if (cap_.file) CapStep(s.rt);
+    if (cap_.file) CapStep(s.rt, s.zs);
     if (DepthCopy(s)) return;
     Assembled& a = asm_;
     {
@@ -1708,7 +1709,7 @@ void D3D11Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
                          uint32_t stencil) {
     PerfScope perf_clear{g_perf.clear};
     if (cap_.file) {
-        CapStep(s.rt);
+        CapStep(s.rt, s.zs);
         fprintf(cap_.file, "%04u clear rt %08X ds %08X flags %X color %08X z %.3f\n", cap_.i++, s.rt.data, s.zs.data,
                 flags, color, z);
     }
@@ -1819,7 +1820,7 @@ void D3D11Backend::Copy(const Surface& src, const Surface& dst, uint32_t count, 
 }
 
 void D3D11Backend::FinishCapture(const Surface& front) {
-    CapStep(Surface{});
+    CapStep(Surface{}, Surface{});
     if (Target* f = FindTarget(front, false)) CapSave(*f, "final");
     for (auto& t : cap_tex_) {
         char name[32];
@@ -2219,7 +2220,7 @@ void D3D11Backend::CapSave(Target& t, const char* name) {
 }
 
 // the frame moves to another target: save the one it leaves
-void D3D11Backend::CapStep(const Surface& rt) {
+void D3D11Backend::CapStep(const Surface& rt, const Surface& zs) {
     uint32_t d = rt.header ? mem::VirtualFromPhysical(rt.data) : 0;
     if (d == cap_.rt) return;
     auto it = targets_.find(TargetMapKey(cap_.rt, false));
@@ -2228,13 +2229,13 @@ void D3D11Backend::CapStep(const Surface& rt) {
         snprintf(name, sizeof(name), "%04u_%08X", cap_.i, cap_.rt);
         CapSave(it->second, name);
     }
-    auto z = targets_.find(TargetMapKey(cap_.rt, true));
-    if (cap_.rt && z != targets_.end()) {
+    if (Target* z = FindTarget(cap_zs_, true)) {
         char name[32];
-        snprintf(name, sizeof(name), "%04u_%08X_z", cap_.i, cap_.rt);
-        CapSave(z->second, name);
+        snprintf(name, sizeof(name), "%04u_%08X_z", cap_.i, z->data);
+        CapSave(*z, name);
     }
     cap_.rt = d;
+    cap_zs_ = zs;
 }
 
 void D3D11Backend::SetGamma(const uint8_t* ramp) {
