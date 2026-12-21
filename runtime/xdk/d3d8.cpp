@@ -26,6 +26,7 @@
 #include "gpu/simple_dirty.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
+#include "xdk/bink_pace.h"
 #include "xdk/d3d8.h"
 #include "xdk/hle.h"
 #include "xdk/layout.h"
@@ -752,6 +753,7 @@ static uint32_t SwapFrame() {
     }
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     g_presents++;
+    BinkNotePresent();
     // the kept display is shown until the title presents its own
     kernel::SetSavedDataAddress(0);
     // the ramp an inlined SetGammaRamp left for the vertical blank that shows this swap
