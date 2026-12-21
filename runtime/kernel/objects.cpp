@@ -3,6 +3,8 @@
 #include <map>
 #include <queue>
 
+#include "core/audio_diag.h"
+#include "core/diag.h"
 #include "kernel/kernel.h"
 
 namespace kernel {
@@ -271,7 +273,19 @@ static uint32_t WaitFor(const std::vector<ObjectRef>& objs, bool wait_all, int64
 
 uint32_t Wait(const std::vector<ObjectRef>& objs, bool wait_all, int64_t timeout, bool alertable) {
     SuspendPoint();
+    const bool watch = diag::Audio();
+    const auto start = watch ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     uint32_t r = WaitFor(objs, wait_all, timeout, alertable);
+    if (watch) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        static int left = 128;
+        if (audio_diag::LongMs(ms) && left > 0) {
+            left--;
+            const uint32_t first = !objs.empty() && objs[0] ? objs[0]->guest : 0;
+            LOGI("kernel: wait ms=%lld objs=%u first=%08X timeout=%lld status=%08X", static_cast<long long>(ms),
+                 uint32_t(objs.size()), first, static_cast<long long>(timeout), r);
+        }
+    }
     SuspendPoint();
     return r;
 }

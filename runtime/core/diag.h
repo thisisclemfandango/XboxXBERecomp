@@ -11,7 +11,7 @@ inline bool Perf() {
     return on;
 }
 
-// XBE_AUDIO_DIAG set: every stream status, volume, and headroom write
+// XBE_AUDIO_DIAG set: stream status, format, frequency, and waits of at least 100 ms
 inline bool Audio() {
     static const bool on = std::getenv("XBE_AUDIO_DIAG") != nullptr;
     return on;

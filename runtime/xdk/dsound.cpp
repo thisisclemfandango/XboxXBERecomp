@@ -1437,6 +1437,7 @@ BUFFER(SetVolume, 2) {
 }
 BUFFER(SetFrequency, 2) {
     v.freq = a[1];
+    if (diag::Audio()) LOGI("dsound: frequency obj=%08X stream=0 freq=%u rate=%u", v.obj, v.freq, v.rate);
     return 0;
 }
 BUFFER(SetFilter, 2) { return 0; }
@@ -1524,6 +1525,7 @@ BUFFER(Use3DVoiceData, 2) {
 }
 BUFFER(SetPitch, 2) {
     v.freq = PitchToFrequency(a[1]);
+    if (diag::Audio()) LOGI("dsound: pitch obj=%08X stream=0 pitch=%u freq=%u rate=%u", v.obj, a[1], v.freq, v.rate);
     return 0;
 }
 BUFFER(SetLFO, 2) { return 0; }  // modulation is not played, as with SetEG
@@ -1531,6 +1533,10 @@ BUFFER(SetFormat, 2) {
     ReadFormat(v, a[1]);
     v.freq = 0;
     ForgetBlocks(v);
+    if (diag::Audio()) {
+        LOGI("dsound: format obj=%08X stream=0 tag=%u ch=%u rate=%u align=%u bits=%u", v.obj, v.tag, v.channels, v.rate,
+             v.align, v.bits);
+    }
     return 0;
 }
 
@@ -1605,10 +1611,15 @@ static void FlushStream(Voice& v) {
 
 STREAM(AddRef, 1) { return uint32_t(++v.refs); }
 STREAM(SetFormat, 2) {
+    const uint32_t queued = uint32_t(v.packets.size());
     FlushStream(v);
     ReadFormat(v, a[1]);
     v.freq = 0;  // the XDK sets the pitch back to the new format's own rate
     ForgetBlocks(v);
+    if (diag::Audio()) {
+        LOGI("dsound: format obj=%08X stream=1 tag=%u ch=%u rate=%u align=%u bits=%u queued=%u", v.obj, v.tag, v.channels,
+             v.rate, v.align, v.bits, queued);
+    }
     return 0;
 }
 STREAM(Release, 1) {
@@ -1719,6 +1730,7 @@ STREAM(SetVolume, 2) {
 }
 STREAM(SetFrequency, 2) {
     v.freq = a[1];
+    if (diag::Audio()) LOGI("dsound: frequency obj=%08X stream=1 freq=%u rate=%u", v.obj, v.freq, v.rate);
     return 0;
 }
 STREAM(SetFilter, 2) { return 0; }
@@ -1741,6 +1753,7 @@ STREAM(Use3DVoiceData, 2) {
 }
 STREAM(SetPitch, 2) {
     v.freq = PitchToFrequency(a[1]);
+    if (diag::Audio()) LOGI("dsound: pitch obj=%08X stream=1 pitch=%u freq=%u rate=%u", v.obj, a[1], v.freq, v.rate);
     return 0;
 }
 STREAM(SetLFO, 2) { return 0; }  // modulation is not played, as with SetEG

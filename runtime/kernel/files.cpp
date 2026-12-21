@@ -6,6 +6,8 @@
 #include <fstream>
 #include <map>
 
+#include "core/audio_diag.h"
+#include "core/diag.h"
 #include "kernel/disc.h"
 #include "kernel/kernel.h"
 #include "kernel/exports.h"
@@ -482,6 +484,8 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
     if (write && f->entry) return kAccessDenied;
     ResetEvent(*f);
     std::lock_guard<std::mutex> lock(f->io);
+    const bool watch = diag::Audio();
+    const auto start = watch ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     uint64_t pos = Offset(*f, off);
     if (f->fp) Seek(f->fp, pos);
     uint32_t n = 0;
@@ -495,6 +499,14 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
         if (done < chunk) break;
     }
     f->pos = pos + n;
+    if (watch) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        static int left = 64;
+        if (audio_diag::LongMs(ms) && left > 0) {
+            left--;
+            LOGI("files: %s ms=%lld bytes=%u path=%s", write ? "write" : "read", static_cast<long long>(ms), n, f->xbox.c_str());
+        }
+    }
     if (write && n < len) return Finish(*f, 0xC000007F, n, event, apc, apc_ctx, iosb);  // disk full
     if (!write && len && !n) return Finish(*f, kEndOfFile, 0, event, apc, apc_ctx, iosb);
     return Finish(*f, kSuccess, n, event, apc, apc_ctx, iosb);
