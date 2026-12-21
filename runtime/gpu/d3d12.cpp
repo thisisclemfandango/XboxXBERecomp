@@ -34,6 +34,7 @@
 #include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/backend_common.h"
+#include "gpu/blend_factor.h"
 #include "gpu/ext.h"
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
@@ -1937,7 +1938,8 @@ void D3D12Backend::SetViewportScissor(const State& s, uint32_t gw) {
 
 void D3D12Backend::SetBlendFactorStencilRef(const State& s) {
     float bf[4];
-    Color(SimpleState(s, kMBlendColor), bf);
+    bool blend = SimpleState(s, kMBlendEnable) != 0;
+    BlendFactor(SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend), blend, SimpleState(s, kMBlendColor), bf);
     uint32_t ref = SimpleState(s, kMStencilRef) & 0xFF;
     if (binds_.output && !std::memcmp(bf, binds_.blend, sizeof(bf)) && ref == binds_.stencil) return;
     cl_->OMSetBlendFactor(bf);
