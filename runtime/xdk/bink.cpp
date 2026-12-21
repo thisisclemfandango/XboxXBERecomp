@@ -1,8 +1,11 @@
 // BinkGetSummary divides bytes read * 1000 by the read time in ms + 1. Host reads take under a millisecond,
 // the time stays 0 and the quotient of a large movie overflows the 32 bit div. Raise the time just enough.
+#include <atomic>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
+#include "xdk/bink_pace.h"
 #include "xdk/hle.h"
 
 using namespace kernel;
@@ -21,18 +24,32 @@ X86_FUNC(GUEST(BinkGetSummary)) {
 
 // Movies step one frame per game frame, timed by the console's 30 Hz present. Above 30 fps a frame is decoded
 // and advanced only once BinkWait, which follows the movie's own rate and audio, says it is due.
+// A catch-up call, including the intro skip, asks for many frames before the next present and must decode now.
 namespace {
 
 constexpr hle::Va kBinkWait = SYM(BinkWait);
 std::mutex g_held_lock;
 std::unordered_set<uint32_t> g_held;  // movies whose frame was not decoded this game frame
+std::unordered_map<uint32_t, uint32_t> g_doframe_present;
+std::atomic<uint32_t> g_present{0};
 
 }  // namespace
+
+void BinkNotePresent() { g_present.fetch_add(1, std::memory_order_relaxed); }
 
 X86_EXTERN_FUNC(GUEST_ORIG(BinkDoFrame));
 X86_FUNC(GUEST(BinkDoFrame)) {
     uint32_t bink = R32(ctx.esp + 4);
-    if (bink && CallGuest(ctx, kBinkWait, {bink})) {
+    uint32_t present = g_present.load(std::memory_order_relaxed);
+    bool again = false;
+    if (bink) {
+        std::lock_guard<std::mutex> lock(g_held_lock);
+        auto [it, inserted] = g_doframe_present.emplace(bink, present);
+        again = !inserted && it->second == present;
+        it->second = present;
+    }
+    bool gate = bink && bink::GateDoFrameOnWait(R32(bink + 0xC), R32(bink + 8), ctx.edi, again);
+    if (gate && CallGuest(ctx, kBinkWait, {bink})) {
         std::lock_guard<std::mutex> lock(g_held_lock);
         g_held.insert(bink);
         ctx.eax = 0;
