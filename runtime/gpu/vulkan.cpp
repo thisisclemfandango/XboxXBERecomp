@@ -2344,7 +2344,7 @@ bool VulkanBackend::DepthPass(Image& src, Image& dst) {
 bool VulkanBackend::BindTargets(const State& s) {
     Target* rt = EnsureTarget(s.rt, false);
     Target* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
-    if (rt && ds && (rt->w != ds->w || rt->h != ds->h || rt->img.samples != ds->img.samples)) ds = nullptr;
+    if (rt && ds && !DepthFitsColor(rt->w, rt->h, rt->img.samples, ds->w, ds->h, ds->img.samples)) ds = nullptr;
     if (!rt && !ds) return false;
     if (rt) {
         if (LatchTargetWrite(write_latch_, *rt)) UploadTarget(*rt, s.rt);
