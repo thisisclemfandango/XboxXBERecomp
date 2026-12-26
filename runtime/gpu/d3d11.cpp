@@ -161,6 +161,11 @@ struct Target : TargetBase {
     ComPtr<ID3D11DepthStencilView> fb_dsv;  // a depth target's copy is drawn
     bool fb_current = false;                // nothing wrote the target since the copy
     ComPtr<ID3D11ShaderResourceView> stencil;  // a depth target's, made by EnsureStencilView
+    // D3D11 RTV and DSV must match size: a larger depth buffer draws into this padded colour copy
+    ComPtr<ID3D11Texture2D> pad;
+    ComPtr<ID3D11RenderTargetView> pad_rtv;
+    uint32_t pad_w = 0, pad_h = 0;
+    bool pad_current = false;  // pad holds the latest colour; res is stale until FlushColorPad
 };
 
 // the hooks' picture: one of MakePicture's, or a target's lent out, which only reads
@@ -324,6 +329,7 @@ private:
     Pic* ShownPicture(Target* t);
     bool DrawPass(const PassInfo& p, ID3D11RenderTargetView* rtv, uint32_t w, uint32_t h);
     void Resolve(Target& t) {
+        if (!t.depth) FlushColorPad(t);
         if (t.range != 1 && hooks_) hooks_->Resolve(*this, t);
     }
 
@@ -333,6 +339,10 @@ private:
     Target* EnsureTarget(const Surface& s, bool depth);
     bool CreateTargetResource(Target& t, const Surface& s);
     bool CreateTargetViews(Target& t);
+    bool EnsureColorPad(Target& t, uint32_t w, uint32_t h);
+    void CopyColorPad(Target& t, bool to_pad);
+    void FlushColorPad(Target& t);
+    ID3D11RenderTargetView* BoundColorRtv();
     uint32_t Samples(uint32_t want);
     void MarkDrawn(Target& t);
     void LatchDepthWrite(Target& t);
@@ -516,6 +526,7 @@ private:
     std::unordered_map<uint64_t, Tex> pack_textures_;  // texture pack images by key, kept for the run
     Target* bound_rt_ = nullptr;
     Target* bound_ds_ = nullptr;
+    bool bound_pad_ = false;  // OMSetRenderTargets used bound_rt_'s padded colour copy
     Target* draw_rt_ = nullptr;  // the draw's targets, the bound ones go when a texture's copy is drawn
     Target* draw_ds_ = nullptr;
     uint32_t guest_w_ = 640;
@@ -784,6 +795,7 @@ void D3D11Backend::SetFullViewport(uint32_t w, uint32_t h) {
 void D3D11Backend::SetBlitTarget(ID3D11RenderTargetView* rtv, uint32_t w, uint32_t h) {
     ctx_->OMSetRenderTargets(1, &rtv, nullptr);
     bound_rt_ = bound_ds_ = nullptr;
+    bound_pad_ = false;
     SetFullViewport(w, h);
 }
 
@@ -873,7 +885,7 @@ bool D3D11Backend::Redraw(const std::string& pixel_hlsl, Picture& out) {
     ctx_->OMSetRenderTargets(1, &rtv, nullptr);
     DrawGeometry(*last_draw_.geometry);
     // the draw's own targets again, for another Redraw's size check and the next draw
-    rtv = bound_rt_ ? bound_rt_->rtv.Get() : nullptr;
+    rtv = BoundColorRtv();
     ctx_->OMSetRenderTargets(rtv ? 1 : 0, rtv ? &rtv : nullptr, bound_ds_ ? bound_ds_->dsv.Get() : nullptr);
     return true;
 }
@@ -935,6 +947,7 @@ bool D3D11Backend::RunPass(const PassInfo& p, Picture& out) {
 
 bool D3D11Backend::RunPass(const PassInfo& p, TargetBase& out) {
     Target& t = static_cast<Target&>(out);
+    FlushColorPad(t);
     if (t.depth || !DrawPass(p, t.rtv.Get(), t.w, t.h)) return false;
     MarkDrawn(t);
     return true;
@@ -1046,7 +1059,10 @@ Target* D3D11Backend::EnsureTarget(const Surface& s, bool depth) {
     auto it = targets_.find(key);
     if (it != targets_.end() && it->second.gw == gw && it->second.gh == gh) return &it->second;
     if (it != targets_.end()) {
-        if (bound_rt_ == &it->second || bound_ds_ == &it->second) bound_rt_ = bound_ds_ = nullptr;
+        if (bound_rt_ == &it->second || bound_ds_ == &it->second) {
+            bound_rt_ = bound_ds_ = nullptr;
+            bound_pad_ = false;
+        }
         targets_.erase(it);
     }
     Target t;
@@ -1097,6 +1113,53 @@ bool D3D11Backend::CreateTargetViews(Target& t) {
         ctx_->ClearRenderTargetView(t.rtv.Get(), black);
     }
     return SUCCEEDED(dev_->CreateShaderResourceView(t.res.Get(), &sv, &t.srv));
+}
+
+// a colour copy of w x h so a larger depth buffer can bind with this target
+bool D3D11Backend::EnsureColorPad(Target& t, uint32_t w, uint32_t h) {
+    if (t.depth || t.samples > 1) return false;
+    if (t.pad && t.pad_w == w && t.pad_h == h) return true;
+    FlushColorPad(t);
+    t.pad.Reset();
+    t.pad_rtv.Reset();
+    t.pad_w = t.pad_h = 0;
+    t.pad_current = false;
+    D3D11_TEXTURE2D_DESC td = Texture2DDesc(t.fmt, w, h);
+    td.BindFlags |= D3D11_BIND_RENDER_TARGET;
+    if (FAILED(dev_->CreateTexture2D(&td, nullptr, &t.pad))) return false;
+    if (FAILED(dev_->CreateRenderTargetView(t.pad.Get(), nullptr, &t.pad_rtv))) {
+        t.pad.Reset();
+        return false;
+    }
+    t.pad_w = w;
+    t.pad_h = h;
+    float black[4] = {0, 0, 0, 0};
+    ctx_->ClearRenderTargetView(t.pad_rtv.Get(), black);
+    return true;
+}
+
+void D3D11Backend::CopyColorPad(Target& t, bool to_pad) {
+    if (!t.pad) return;
+    // a bound RTV cannot be copied; the next draw binds again
+    ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+    bound_rt_ = bound_ds_ = nullptr;
+    bound_pad_ = false;
+    ID3D11Texture2D* src = to_pad ? t.res.Get() : t.pad.Get();
+    ID3D11Texture2D* dst = to_pad ? t.pad.Get() : t.res.Get();
+    D3D11_BOX box{0, 0, 0, t.w, t.h, 1};
+    ctx_->CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, &box);
+}
+
+void D3D11Backend::FlushColorPad(Target& t) {
+    if (!t.pad_current) return;
+    CopyColorPad(t, false);
+    t.pad_current = false;
+    t.fb_current = false;
+}
+
+ID3D11RenderTargetView* D3D11Backend::BoundColorRtv() {
+    if (!bound_rt_) return nullptr;
+    return bound_pad_ ? bound_rt_->pad_rtv.Get() : bound_rt_->rtv.Get();
 }
 
 // the most samples the adapter has for the scene's formats, up to want
@@ -1153,6 +1216,7 @@ ComPtr<ID3D11ShaderResourceView> D3D11Backend::CreatePixelTexture(const std::vec
 
 // CPU pixels of a color surface into its host target, scaled
 void D3D11Backend::UploadTarget(Target& t, const Surface& s) {
+    FlushColorPad(t);
     g_perf.rtups++;
     TextureDesc d;
     if (!Describe(s.header, d) || Format(d.format).depth) return;
@@ -1192,6 +1256,8 @@ void D3D11Backend::UploadTarget(Target& t, const Surface& s) {
 
 // a single sample copy of the target to read: while drawing to it, or of a multisampled one
 ID3D11ShaderResourceView* D3D11Backend::Feedback(Target& t) {
+    bool drawing = &t == bound_rt_;
+    FlushColorPad(t);
     if (t.fb_current) return t.fb_srv.Get();
     if (!t.fb && !CreateFeedback(t)) return nullptr;
     if (t.depth) {
@@ -1202,7 +1268,7 @@ ID3D11ShaderResourceView* D3D11Backend::Feedback(Target& t) {
         ctx_->CopyResource(t.fb.Get(), t.res.Get());
     }
     // the draw that reads its own target writes it next
-    t.fb_current = &t != bound_rt_;
+    t.fb_current = !drawing;
     return t.fb_srv.Get();
 }
 
@@ -1227,7 +1293,10 @@ bool D3D11Backend::CreateFeedback(Target& t) {
 }
 
 // what a read of the target takes: its own view, or a multisampled one's copy
-ID3D11ShaderResourceView* D3D11Backend::Flat(Target& t) { return t.samples > 1 ? Feedback(t) : t.srv.Get(); }
+ID3D11ShaderResourceView* D3D11Backend::Flat(Target& t) {
+    FlushColorPad(t);
+    return t.samples > 1 ? Feedback(t) : t.srv.Get();
+}
 
 float D3D11Backend::TargetScale() const {
     const Target* t = bound_rt_ ? bound_rt_ : bound_ds_;
@@ -1286,18 +1355,30 @@ bool D3D11Backend::DepthPass(ID3D11ShaderResourceView* src, bool ms, ID3D11Depth
 bool D3D11Backend::BindTargets(const State& s) {
     Target* rt = EnsureTarget(s.rt, false);
     Target* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
-    if (rt && ds && (rt->w != ds->w || rt->h != ds->h || rt->samples != ds->samples)) ds = nullptr;
+    bool pad = false;
+    if (rt && ds && !DepthFitsColor(rt->w, rt->h, rt->samples, ds->w, ds->h, ds->samples)) ds = nullptr;
+    if (rt && ds && (rt->w != ds->w || rt->h != ds->h)) {
+        if (!EnsureColorPad(*rt, ds->w, ds->h)) ds = nullptr;
+        else pad = true;
+    }
     if (!rt && !ds) return false;
     if (rt) {
         if (LatchTargetWrite(write_latch_, *rt)) UploadTarget(*rt, s.rt);
+        if (pad) {
+            if (!rt->pad_current) CopyColorPad(*rt, true);
+            rt->pad_current = true;
+        } else {
+            FlushColorPad(*rt);
+        }
         MarkDrawn(*rt);
     }
     if (ds) MarkDrawn(*ds);
-    if (rt != bound_rt_ || ds != bound_ds_) {
-        ID3D11RenderTargetView* rtv = rt ? rt->rtv.Get() : nullptr;
+    if (rt != bound_rt_ || ds != bound_ds_ || pad != bound_pad_) {
+        ID3D11RenderTargetView* rtv = rt ? (pad ? rt->pad_rtv.Get() : rt->rtv.Get()) : nullptr;
         ctx_->OMSetRenderTargets(rt ? 1 : 0, rt ? &rtv : nullptr, ds ? ds->dsv.Get() : nullptr);
         bound_rt_ = rt;
         bound_ds_ = ds;
+        bound_pad_ = pad;
     }
     return true;
 }
@@ -2135,6 +2216,7 @@ void D3D11Backend::WaitIdle() {
 
 // rs: the rects buffer, reused across targets
 void D3D11Backend::ClearTarget(Target& t, const State& s, const ClearArgs& c, std::vector<RECT>& rs) {
+    if (!t.depth) FlushColorPad(t);
     rs.clear();
     if (c.count && c.rects) {
         for (uint32_t i = 0; i < c.count; i++) {
@@ -2316,6 +2398,8 @@ void D3D11Backend::Copy(const Surface& src, const Surface& dst, uint32_t count, 
     Resolve(*src_t);
     Target* dst_t = EnsureTarget(dst, false);
     if (!dst_t || src_t == dst_t) return;
+    FlushColorPad(*src_t);
+    FlushColorPad(*dst_t);
     // pixels the CPU wrote before this copy go in first, a later upload would paint over the copy
     if (LatchCpuWrite(*dst_t)) UploadTarget(*dst_t, dst);
     CopyList l{.count = count, .src_rects = src_rects, .dst_points = dst_points, .kx = src_kx, .ky = src_ky};
@@ -2600,6 +2684,7 @@ void D3D11Backend::ApplySettings() {
     if (msaa != msaa_set_) msaa_ = Samples(msaa);
     msaa_set_ = msaa;
     bound_rt_ = bound_ds_ = nullptr;
+    bound_pad_ = false;
     pictures_.clear();
     stencil_ = nullptr;
     if (hooks_) hooks_->Reset(*this);
