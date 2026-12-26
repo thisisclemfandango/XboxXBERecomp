@@ -185,6 +185,11 @@ struct StageInfo {
 constexpr int kKeyWidthShift = 34;
 constexpr int kKeyHeightShift = 48;
 
+// NV2A: depth/stencil may be larger than the colour target; sample counts must match
+inline bool DepthFitsColor(uint32_t rw, uint32_t rh, uint32_t rs, uint32_t dw, uint32_t dh, uint32_t ds) {
+    return rs == ds && dw >= rw && dh >= rh;
+}
+
 constexpr uint32_t kFillWireframe = 0x1B01;  // D3DFILL_WIREFRAME
 
 constexpr float kUpscaledMin = 1.01f;  // host texels per console texel past rounding: the target is upscaled

@@ -165,6 +165,12 @@ struct Target : TargetBase {
     ComPtr<ID3D12Resource> fb;  // copy read by draws that sample the target they render to
     D3D12_RESOURCE_STATES fb_state = D3D12_RESOURCE_STATE_COPY_DEST;
     uint32_t samples = 1;  // above 1 on the screen sized targets under MSAA
+    // D3D12 RTV and DSV must match size: a larger depth buffer draws into this padded colour copy
+    ComPtr<ID3D12Resource> pad;
+    uint32_t pad_view = ~0u;
+    D3D12_RESOURCE_STATES pad_state = D3D12_RESOURCE_STATE_COMMON;
+    uint32_t pad_w = 0, pad_h = 0;
+    bool pad_current = false;  // pad holds the latest colour; res is stale until FlushColorPad
 };
 
 constexpr uint32_t kNoView = ~0u;
@@ -342,6 +348,7 @@ private:
     };
     Readable ReadableResource(Target& t);
     void Resolve(Target& t) {
+        if (!t.depth) FlushColorPad(t);
         if (t.range != 1 && hooks_) hooks_->Resolve(*this, t);
     }
     // the hooks' pictures and passes
@@ -486,6 +493,12 @@ private:
     void ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator it);
     bool CreateTargetResource(Target& t, const Surface& s);
     bool CreateTargetView(Target& t);
+    bool EnsureColorPad(Target& t, uint32_t w, uint32_t h);
+    void CopyColorPad(Target& t, bool to_pad);
+    void FlushColorPad(Target& t);
+    void ReleaseColorPad(Target& t);
+    D3D12_CPU_DESCRIPTOR_HANDLE BoundColorRtv();
+    void TransitionBoundColor();
     // UploadTarget, then its step
     void UploadTarget(Target& t, const Surface& s);
     ComPtr<ID3D12Resource> CreatePixelTexture(const std::vector<uint8_t>& px, uint32_t pitch, uint32_t w, uint32_t h);
@@ -606,6 +619,7 @@ private:
     bool gamma_ = false;
     Target* bound_rt_ = nullptr;
     Target* bound_ds_ = nullptr;
+    bool bound_pad_ = false;  // OMSetRenderTargets used bound_rt_'s padded colour copy
     Target* draw_rt_ = nullptr;  // the draw's targets, the bound ones go when a texture's copy is drawn
     Target* draw_ds_ = nullptr;
     uint32_t msaa_ = 1;      // samples the screen sized targets take
@@ -861,6 +875,7 @@ void D3D12Backend::Begin() {
     cl_->SetDescriptorHeaps(2, heaps);
     cl_->SetGraphicsRootSignature(root_.Get());
     bound_rt_ = bound_ds_ = nullptr;
+    bound_pad_ = false;
     binds_ = {};
 }
 
@@ -908,6 +923,7 @@ void D3D12Backend::SetFullViewport(uint32_t w, uint32_t h) {
 void D3D12Backend::SetBlitTarget(D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h) {
     cl_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     bound_rt_ = bound_ds_ = nullptr;
+    bound_pad_ = false;
     SetFullViewport(w, h);
 }
 
@@ -960,10 +976,14 @@ void D3D12Backend::Transition(ID3D12Resource* r, D3D12_RESOURCE_STATES& cur, D3D
 
 // a resized target gives back its view and its resources
 void D3D12Backend::ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator it) {
-    if (bound_rt_ == &it->second || bound_ds_ == &it->second) bound_rt_ = bound_ds_ = nullptr;
+    if (bound_rt_ == &it->second || bound_ds_ == &it->second) {
+        bound_rt_ = bound_ds_ = nullptr;
+        bound_pad_ = false;
+    }
     (it->second.depth ? free_dsv_ : free_rtv_).push_back(it->second.view);
     CurrentFrame().garbage.push_back(it->second.res);
     if (it->second.fb) CurrentFrame().garbage.push_back(it->second.fb);
+    ReleaseColorPad(it->second);
     targets_.erase(it);
 }
 
@@ -1014,6 +1034,81 @@ bool D3D12Backend::CreateTargetView(Target& t) {
         cl_->ClearRenderTargetView(Cpu(rtv_heap_.Get(), t.view, rtv_inc_), black, 0, nullptr);
     }
     return true;
+}
+
+void D3D12Backend::ReleaseColorPad(Target& t) {
+    if (t.pad_view != kNoView) {
+        free_rtv_.push_back(t.pad_view);
+        t.pad_view = kNoView;
+    }
+    if (t.pad) CurrentFrame().garbage.push_back(t.pad);
+    t.pad.Reset();
+    t.pad_w = t.pad_h = 0;
+    t.pad_current = false;
+    t.pad_state = D3D12_RESOURCE_STATE_COMMON;
+}
+
+// a colour copy of w x h so a larger depth buffer can bind with this target
+bool D3D12Backend::EnsureColorPad(Target& t, uint32_t w, uint32_t h) {
+    if (t.depth || t.samples > 1) return false;
+    if (t.pad && t.pad_w == w && t.pad_h == h) return true;
+    FlushColorPad(t);
+    ReleaseColorPad(t);
+    if (free_rtv_.empty()) return false;
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC td = Texture2DDesc(t.fmt, w, h);
+    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE cv{};
+    cv.Format = t.fmt;
+    t.pad_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, t.pad_state, &cv, IID_PPV_ARGS(&t.pad)))) {
+        return false;
+    }
+    t.pad_view = free_rtv_.back();
+    free_rtv_.pop_back();
+    t.pad_w = w;
+    t.pad_h = h;
+    dev_->CreateRenderTargetView(t.pad.Get(), nullptr, Cpu(rtv_heap_.Get(), t.pad_view, rtv_inc_));
+    float black[4] = {0, 0, 0, 0};
+    cl_->ClearRenderTargetView(Cpu(rtv_heap_.Get(), t.pad_view, rtv_inc_), black, 0, nullptr);
+    return true;
+}
+
+// the overlapping colour rect: res is t.w x t.h, pad is t.pad_w x t.pad_h
+void D3D12Backend::CopyColorPad(Target& t, bool to_pad) {
+    if (!t.pad) return;
+    // a bound RTV cannot be copied; the next draw binds again
+    cl_->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+    bound_rt_ = bound_ds_ = nullptr;
+    bound_pad_ = false;
+    ID3D12Resource* src = to_pad ? t.res.Get() : t.pad.Get();
+    ID3D12Resource* dst = to_pad ? t.pad.Get() : t.res.Get();
+    D3D12_RESOURCE_STATES& ss = to_pad ? t.state : t.pad_state;
+    D3D12_RESOURCE_STATES& ds = to_pad ? t.pad_state : t.state;
+    Transition(src, ss, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Transition(dst, ds, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION dl{dst, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    D3D12_TEXTURE_COPY_LOCATION sl{src, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    D3D12_BOX box{0, 0, 0, t.w, t.h, 1};
+    cl_->CopyTextureRegion(&dl, 0, 0, 0, &sl, &box);
+}
+
+void D3D12Backend::FlushColorPad(Target& t) {
+    if (!t.pad_current) return;
+    CopyColorPad(t, false);
+    t.pad_current = false;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE D3D12Backend::BoundColorRtv() {
+    if (!bound_rt_) return {};
+    uint32_t view = bound_pad_ ? bound_rt_->pad_view : bound_rt_->view;
+    return Cpu(rtv_heap_.Get(), view, rtv_inc_);
+}
+
+void D3D12Backend::TransitionBoundColor() {
+    if (!bound_rt_) return;
+    if (bound_pad_) Transition(bound_rt_->pad.Get(), bound_rt_->pad_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    else Transition(bound_rt_->res.Get(), bound_rt_->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
 
 // a smaller depth surface laid on the depth buffer's memory is a target of its own
@@ -1089,11 +1184,23 @@ void D3D12Backend::LatchDepthWrite(Target& t) {
 bool D3D12Backend::BindTargets(const State& s) {
     Target* rt = EnsureTarget(s.rt, false);
     Target* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
-    if (rt && ds && (rt->w != ds->w || rt->h != ds->h || rt->samples != ds->samples)) ds = nullptr;
+    bool pad = false;
+    if (rt && ds && !DepthFitsColor(rt->w, rt->h, rt->samples, ds->w, ds->h, ds->samples)) ds = nullptr;
+    if (rt && ds && (rt->w != ds->w || rt->h != ds->h)) {
+        if (!EnsureColorPad(*rt, ds->w, ds->h)) ds = nullptr;
+        else pad = true;
+    }
     if (!rt && !ds) return false;
     if (rt) {
         if (LatchTargetWrite(write_latch_, *rt)) UploadTarget(*rt, s.rt);
-        Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        if (pad) {
+            if (!rt->pad_current) CopyColorPad(*rt, true);
+            rt->pad_current = true;
+            Transition(rt->pad.Get(), rt->pad_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        } else {
+            FlushColorPad(*rt);
+            Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
         rt->drawn = true;
         rt->written = ++writes_;
     }
@@ -1101,12 +1208,14 @@ bool D3D12Backend::BindTargets(const State& s) {
         Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         ds->drawn = true;
     }
-    if (rt != bound_rt_ || ds != bound_ds_) {
-        D3D12_CPU_DESCRIPTOR_HANDLE rh = rt ? Cpu(rtv_heap_.Get(), rt->view, rtv_inc_) : D3D12_CPU_DESCRIPTOR_HANDLE{};
+    if (rt != bound_rt_ || ds != bound_ds_ || pad != bound_pad_) {
+        D3D12_CPU_DESCRIPTOR_HANDLE rh =
+            rt ? Cpu(rtv_heap_.Get(), pad ? rt->pad_view : rt->view, rtv_inc_) : D3D12_CPU_DESCRIPTOR_HANDLE{};
         D3D12_CPU_DESCRIPTOR_HANDLE dh = ds ? Cpu(dsv_heap_.Get(), ds->view, dsv_inc_) : D3D12_CPU_DESCRIPTOR_HANDLE{};
         cl_->OMSetRenderTargets(rt ? 1 : 0, rt ? &rh : nullptr, FALSE, ds ? &dh : nullptr);
         bound_rt_ = rt;
         bound_ds_ = ds;
+        bound_pad_ = pad;
     }
     return true;
 }
@@ -1209,6 +1318,7 @@ ComPtr<ID3D12Resource> D3D12Backend::CreatePixelTexture(const std::vector<uint8_
 
 // CPU pixels of a color surface into its host target, scaled
 void D3D12Backend::UploadTarget(Target& t, const Surface& s) {
+    FlushColorPad(t);
     g_perf.rtups++;
     TextureDesc d;
     if (!Describe(s.header, d) || Format(d.format).depth) return;
@@ -1479,7 +1589,7 @@ bool D3D12Backend::Redraw(const std::string& pixel_hlsl, Picture& out) {
     binds_.pso = pso;
     DrawGeometry(*last_draw_.geometry);
     // the draw's own targets again, for another Redraw's size check and the next draw
-    D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), bound_rt_ ? bound_rt_->view : 0, rtv_inc_);
+    D3D12_CPU_DESCRIPTOR_HANDLE rh = BoundColorRtv();
     D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), bound_ds_ ? bound_ds_->view : 0, dsv_inc_);
     cl_->OMSetRenderTargets(bound_rt_ ? 1 : 0, bound_rt_ ? &rh : nullptr, FALSE, bound_ds_ ? &dh : nullptr);
     return true;
@@ -1574,6 +1684,7 @@ bool D3D12Backend::RunPass(const PassInfo& p, Picture& out) {
 bool D3D12Backend::RunPass(const PassInfo& p, TargetBase& out) {
     Target& t = static_cast<Target&>(out);
     if (t.depth) return false;
+    FlushColorPad(t);
     Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     if (!DrawPass(p, Cpu(rtv_heap_.Get(), t.view, rtv_inc_), t.w, t.h, t.fmt, t.samples)) return false;
     t.drawn = true;
@@ -1582,6 +1693,7 @@ bool D3D12Backend::RunPass(const PassInfo& p, TargetBase& out) {
 }
 
 ID3D12Resource* D3D12Backend::Feedback(Target& t) {
+    FlushColorPad(t);
     bool ms = t.samples > 1;
     // any write takes a multisampled target out of this state, so in it the last copy still holds
     D3D12_RESOURCE_STATES copied = t.depth ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
@@ -1635,6 +1747,7 @@ bool D3D12Backend::CopyDepth(Target& t) {
 }
 
 D3D12Backend::Readable D3D12Backend::ReadableResource(Target& t) {
+    FlushColorPad(t);
     if (t.samples == 1) return {t.res.Get(), &t.state};
     return {Feedback(t), &t.fb_state};
 }
@@ -2236,7 +2349,7 @@ bool D3D12Backend::BindStageTexturesAndTargets(const State& s, DrawTextures& sta
     }
     // textures may have recorded copies that unbound the targets or moved them out of their target states
     if (bound_rt_ != draw_rt_ || bound_ds_ != draw_ds_) return BindTargets(s);
-    if (bound_rt_) Transition(bound_rt_->res.Get(), bound_rt_->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    TransitionBoundColor();
     if (bound_ds_) Transition(bound_ds_->res.Get(), bound_ds_->state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     return true;
 }
@@ -2605,6 +2718,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
 
 // rs: the rects buffer, reused across targets
 void D3D12Backend::ClearTarget(Target& t, const State& s, const ClearArgs& c, std::vector<D3D12_RECT>& rs) {
+    if (!t.depth) FlushColorPad(t);
     rs.clear();
     if (c.count && c.rects) {
         for (uint32_t i = 0; i < c.count; i++) {
@@ -2810,6 +2924,7 @@ void D3D12Backend::Copy(const Surface& src, const Surface& dst, uint32_t count, 
     Resolve(*src_t);
     Target* dst_t = EnsureTarget(dst, false);
     if (!dst_t || src_t == dst_t) return;
+    FlushColorPad(*dst_t);
     // pixels the CPU wrote before this copy go in first, a later upload would paint over the copy
     if (LatchCpuWrite(*dst_t)) UploadTarget(*dst_t, dst);
     CopyList l{.count = count, .src_rects = src_rects, .dst_points = dst_points, .kx = src_kx, .ky = src_ky};
@@ -3115,12 +3230,16 @@ void D3D12Backend::ApplySettings() {
     if (std::fabs(want - scale_) > 1e-4f || remake || msaa != msaa_) {
         Flush();
         msaa_ = msaa;
-        for (auto& [key, tg] : targets_) (tg.depth ? free_dsv_ : free_rtv_).push_back(tg.view);
+        for (auto& [key, tg] : targets_) {
+            (tg.depth ? free_dsv_ : free_rtv_).push_back(tg.view);
+            ReleaseColorPad(tg);
+        }
         targets_.clear();
         for (auto& [data, m] : target_mips_) ReleaseTargetMips(m);
         target_mips_.clear();
         scale_ = want;
         bound_rt_ = bound_ds_ = nullptr;
+        bound_pad_ = false;
         ReleasePictures();
         if (hooks_) hooks_->Reset(*this);
     }
