@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.16)
+project(xbe_sdk_tests LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_executable(pushbuffer_test pushbuffer_test.cpp ../runtime/xdk/push_exec.cpp)
+target_include_directories(pushbuffer_test PRIVATE ../runtime)
+
+add_executable(blend_factor_test blend_factor_test.cpp ../runtime/gpu/blend_factor.cpp)
+target_include_directories(blend_factor_test PRIVATE ../runtime)
+
+add_executable(bink_pace_test bink_pace_test.cpp)
+target_include_directories(bink_pace_test PRIVATE ../runtime)
+
+add_executable(dsp_fx_test dsp_fx_test.cpp)
+target_include_directories(dsp_fx_test PRIVATE ../runtime)
+
+add_executable(audio_diag_test audio_diag_test.cpp)
+target_include_directories(audio_diag_test PRIVATE ../runtime)
+
+add_executable(depth_fits_color_test depth_fits_color_test.cpp)
+target_include_directories(depth_fits_color_test PRIVATE ../runtime)
+target_compile_definitions(depth_fits_color_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+
+enable_testing()
+add_test(NAME pushbuffer_test COMMAND pushbuffer_test)
+add_test(NAME blend_factor_test COMMAND blend_factor_test)
+add_test(NAME bink_pace_test COMMAND bink_pace_test)
+add_test(NAME dsp_fx_test COMMAND dsp_fx_test)
+add_test(NAME audio_diag_test COMMAND audio_diag_test)
+add_test(NAME depth_fits_color_test COMMAND depth_fits_color_test)

@@ -1,0 +1,21 @@
+---
+description: Require a compact bug-receipt table on every bug-fix or hardware-behavior report
+alwaysApply: true
+---
+
+# Bug receipt
+
+Every bug-fix or hardware-behavior pull request, issue comment, and final report ends with a compact `bug-receipt` table. Use exactly these rows:
+
+| Field | Value |
+| --- | --- |
+| Status | `VERIFIED`, `PARTIAL`, or `BLOCKED` |
+| Problem | the observed failure |
+| Baseline | the version, log, or hardware that showed it |
+| Root cause | the first broken step in the real path |
+| Change | what landed |
+| Proof | tests, logs, or captures that support the claim |
+| Gaps | what is still unproven |
+| Source | repo, commit, or hardware the evidence came from |
+
+Cap any visual, video, or audio claim at `PARTIAL` until it has been verified on real Windows hardware. A Linux compile, an offline matrix test, or a successful log line is not enough for `VERIFIED` on a speaker, HDMI, or DirectSound path.
