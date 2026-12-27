@@ -118,24 +118,61 @@ void FillNetworkInfo(uint32_t out, const Disc::Entry& e) {
     FillNetworkInfo(out, MountedDisc()->Time(), e.dir ? 0 : e.size, e.dir);
 }
 
-bool WildMatch(const std::string& pat, const std::string& s) {
-    size_t p = 0, i = 0, star = std::string::npos, mark = 0;
-    while (i < s.size()) {
-        if (p < pat.size() && (pat[p] == '?' || std::toupper(uint8_t(pat[p])) == std::toupper(uint8_t(s[i])))) {
-            p++;
-            i++;
-        } else if (p < pat.size() && pat[p] == '*') {
-            star = p++;
-            mark = i;
-        } else if (star != std::string::npos) {
-            p = star + 1;
-            i = ++mark;
-        } else {
+char Up(char c) { return char(std::toupper(uint8_t(c))); }
+
+constexpr char kDosStar = '<';
+constexpr char kDosQm = '>';
+constexpr char kDosDot = '"';
+
+bool WildMatchFrom(const char* pat, const char* pend, const char* s, const char* send) {
+    while (pat < pend) {
+        char c = *pat;
+        if (c == '*') {
+            while (pat < pend && *pat == '*') pat++;
+            if (pat == pend) return true;
+            for (const char* k = s; k <= send; k++)
+                if (WildMatchFrom(pat, pend, k, send)) return true;
             return false;
         }
+        if (c == kDosStar) {
+            const char* stop = send;
+            for (const char* k = s; k < send; k++)
+                if (*k == '.') stop = k;
+            pat++;
+            for (const char* k = s; k <= stop; k++)
+                if (WildMatchFrom(pat, pend, k, send)) return true;
+            return false;
+        }
+        if (c == kDosQm) {
+            if (s < send && *s != '.') {
+                pat++;
+                s++;
+                continue;
+            }
+            while (pat < pend && *pat == kDosQm) pat++;
+            continue;
+        }
+        if (c == kDosDot) {
+            pat++;
+            if (s < send && *s == '.') s++;
+            else if (s != send) return false;
+            continue;
+        }
+        if (c == '?') {
+            if (s == send) return false;
+            pat++;
+            s++;
+            continue;
+        }
+        if (s == send || Up(*pat) != Up(*s)) return false;
+        pat++;
+        s++;
     }
-    while (p < pat.size() && pat[p] == '*') p++;
-    return p == pat.size();
+    return s == send;
+}
+
+bool WildMatch(const std::string& pat, const std::string& s) {
+    return WildMatchFrom(pat.data(), pat.data() + pat.size(), s.data(), s.data() + s.size());
 }
 
 // past 2 GB a long offset wraps on Windows
@@ -653,6 +690,7 @@ KERNEL_EXPORT(207, NtQueryDirectoryFile, 10) {
         return kInvalidParameter;
     }
     std::string pat = mask ? ReadAnsiString(mask) : "*";
+    if (pat.empty() || pat == "*.*") pat = "*";
     if (!f->listed || (restart & 0xFF)) {
         f->entries.clear();
         f->disc_entries.clear();
