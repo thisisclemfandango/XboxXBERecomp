@@ -18,6 +18,7 @@
 
 #include "audio/audio.h"
 #include "audio/downmix.h"
+#include "audio/output_layout.h"
 #include "audio/sub_filter.h"
 #include "core/log.h"
 
@@ -25,9 +26,6 @@ namespace audio {
 
 namespace {
 
-constexpr DWORD kFront = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY;
-constexpr DWORD kBack = SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
-constexpr DWORD kSide = SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT;
 // the speaker of each source channel, in the bins' order
 constexpr DWORD kSourceSpeaker[kChannels] = {SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT, SPEAKER_FRONT_CENTER,
                                              SPEAKER_LOW_FREQUENCY, SPEAKER_BACK_LEFT, SPEAKER_BACK_RIGHT};
@@ -44,7 +42,10 @@ struct DeviceWatch : IXAudio2EngineCallback {
     std::atomic<bool> lost{false};
     void STDMETHODCALLTYPE OnProcessingPassStart() override {}
     void STDMETHODCALLTYPE OnProcessingPassEnd() override {}
-    void STDMETHODCALLTYPE OnCriticalError(HRESULT) override { lost = true; }
+    void STDMETHODCALLTYPE OnCriticalError(HRESULT hr) override {
+        lost = true;
+        LOGE("audio: XAudio2 critical error hr=0x%08lX", static_cast<unsigned long>(hr));
+    }
 };
 DeviceWatch g_device;
 
@@ -61,18 +62,6 @@ struct Output {
     bool mono = false;     // both sides alike
 };
 
-// the master's speakers have a centre, a sub and a back or side pair
-bool HasSurround(DWORD mask) {
-    bool back = (mask & kBack) == kBack;
-    bool side = (mask & kSide) == kSide;
-    return (mask & kFront) == kFront && (back || side);
-}
-
-bool WantSurround(uint32_t mode, DWORD mask) {
-    if (mode == kOutputAuto) return HasSurround(mask);
-    return mode == kOutputSurround;
-}
-
 WAVEFORMATEXTENSIBLE MixFormat() {
     // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: ksmedia.h needs ks.h, which breaks GUID_NULL
     static const GUID kFloat = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
@@ -85,7 +74,7 @@ WAVEFORMATEXTENSIBLE MixFormat() {
     wf.Format.nAvgBytesPerSec = kRate * kChannels * sizeof(float);
     wf.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
     wf.Samples.wValidBitsPerSample = 32;
-    wf.dwChannelMask = kFront | kBack;
+    wf.dwChannelMask = kFrontSpeakers | kBackSpeakers;
     wf.SubFormat = kFloat;
     return wf;
 }
@@ -102,7 +91,7 @@ int OutputOf(DWORD mask, DWORD speaker) {
 // every source channel on its own speaker. A 5.1 signal's back pair is the side pair of a 7.1 layout
 std::vector<float> SurroundMatrix(DWORD mask, uint32_t outputs) {
     std::vector<float> m(outputs * kChannels, 0.0f);
-    bool side = (mask & kSide) == kSide;
+    bool side = (mask & kSideSpeakers) == kSideSpeakers;
     for (uint32_t s = 0; s < kChannels; s++) {
         DWORD speaker = kSourceSpeaker[s];
         if (side && speaker == SPEAKER_BACK_LEFT) speaker = SPEAKER_SIDE_LEFT;
@@ -132,10 +121,7 @@ DWORD MasterMask(IXAudio2MasteringVoice* master, uint32_t outputs) {
     master->GetChannelMask(&mask);
     if (mask) return mask;
     // a device that names no speakers has the usual layout for its channel count
-    if (outputs == 2) return SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
-    if (outputs == 6) return kFront | kBack;
-    if (outputs == 8) return kFront | kBack | kSide;
-    return mask;
+    return FallbackMask(outputs);
 }
 
 const char* OutputName() {
@@ -160,7 +146,10 @@ void ApplyMatrix(Output& out) {
 void Close(Output& out) {
     if (out.voice) out.voice->DestroyVoice();
     if (out.master) out.master->DestroyVoice();
-    if (out.xa) out.xa->Release();
+    if (out.xa) {
+        out.xa->UnregisterForCallbacks(&g_device);
+        out.xa->Release();
+    }
     out = Output{};
 }
 
@@ -180,7 +169,8 @@ std::optional<Output> Open() {
         Close(out);
         return std::nullopt;
     }
-    hr = out.xa->CreateMasteringVoice(&out.master);
+    hr = out.xa->CreateMasteringVoice(&out.master, XAUDIO2_DEFAULT_CHANNELS, XAUDIO2_DEFAULT_SAMPLERATE,
+                                     XAUDIO2_NO_VIRTUAL_AUDIO_CLIENT);
     if (FAILED(hr)) {
         LOGE("audio: CreateMasteringVoice failed hr=0x%08lX", static_cast<unsigned long>(hr));
         Close(out);

@@ -18,6 +18,17 @@ target_include_directories(dsp_fx_test PRIVATE ../runtime)
 add_executable(audio_diag_test audio_diag_test.cpp)
 target_include_directories(audio_diag_test PRIVATE ../runtime)
 
+add_executable(output_layout_test output_layout_test.cpp)
+target_include_directories(output_layout_test PRIVATE ../runtime)
+
+add_executable(xaudio2_output_test
+    xaudio2_output_test.cpp
+    ../runtime/audio/xaudio2.cpp
+    ../runtime/core/log.cpp)
+target_include_directories(xaudio2_output_test PRIVATE ../runtime)
+target_compile_definitions(xaudio2_output_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(xaudio2_output_test PRIVATE xaudio2 ole32)
+
 add_executable(depth_fits_color_test depth_fits_color_test.cpp)
 target_include_directories(depth_fits_color_test PRIVATE ../runtime)
 target_compile_definitions(depth_fits_color_test PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -46,6 +57,8 @@ add_test(NAME blend_factor_test COMMAND blend_factor_test)
 add_test(NAME bink_pace_test COMMAND bink_pace_test)
 add_test(NAME dsp_fx_test COMMAND dsp_fx_test)
 add_test(NAME audio_diag_test COMMAND audio_diag_test)
+add_test(NAME output_layout_test COMMAND output_layout_test)
+add_test(NAME xaudio2_output_test COMMAND xaudio2_output_test)
 add_test(NAME depth_fits_color_test COMMAND depth_fits_color_test)
 add_test(NAME query_directory_test COMMAND query_directory_test)
 add_test(NAME delay_test COMMAND delay_test)
