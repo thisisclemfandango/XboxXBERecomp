@@ -1,4 +1,4 @@
-// The MechAssault 2 cascade, delay, and downsample, against samples measured from those programs.
+// Cascade, delay, and downsample against samples measured from the DSP programs.
 #include <cstdint>
 #include <cstdio>
 #include <vector>

@@ -29,7 +29,7 @@ bool Same(const float* f, float r, float g, float b, float a) {
 int main() {
     float f[4];
 
-    // MechAssault 2 particle glow: CONSTANTALPHA / ONE, blend colour FF000000.
+    // CONSTANTALPHA / ONE with blend colour FF000000.
     BlendFactor(kBlendConstantAlpha, 1, true, 0xFF000000, f);
     Expect(Same(f, 1, 1, 1, 1), "constant alpha FF000000 expands to opaque white");
 
