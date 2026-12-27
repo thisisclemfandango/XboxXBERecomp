@@ -22,6 +22,16 @@ add_executable(depth_fits_color_test depth_fits_color_test.cpp)
 target_include_directories(depth_fits_color_test PRIVATE ../runtime)
 target_compile_definitions(depth_fits_color_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 
+add_executable(query_directory_test
+    query_directory_test.cpp
+    ../runtime/kernel/files.cpp
+    ../runtime/kernel/disc.cpp
+    ../runtime/kernel/objects.cpp
+    ../runtime/kernel/memory.cpp
+    ../runtime/core/log.cpp)
+target_include_directories(query_directory_test PRIVATE ../runtime)
+target_compile_definitions(query_directory_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+
 enable_testing()
 add_test(NAME pushbuffer_test COMMAND pushbuffer_test)
 add_test(NAME blend_factor_test COMMAND blend_factor_test)
@@ -29,3 +39,4 @@ add_test(NAME bink_pace_test COMMAND bink_pace_test)
 add_test(NAME dsp_fx_test COMMAND dsp_fx_test)
 add_test(NAME audio_diag_test COMMAND audio_diag_test)
 add_test(NAME depth_fits_color_test COMMAND depth_fits_color_test)
+add_test(NAME query_directory_test COMMAND query_directory_test)
