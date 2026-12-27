@@ -32,6 +32,14 @@ add_executable(query_directory_test
 target_include_directories(query_directory_test PRIVATE ../runtime)
 target_compile_definitions(query_directory_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 
+add_executable(delay_test
+    delay_test.cpp
+    ../runtime/kernel/objects.cpp
+    ../runtime/kernel/memory.cpp
+    ../runtime/core/log.cpp)
+target_include_directories(delay_test PRIVATE ../runtime)
+target_compile_definitions(delay_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+
 enable_testing()
 add_test(NAME pushbuffer_test COMMAND pushbuffer_test)
 add_test(NAME blend_factor_test COMMAND blend_factor_test)
@@ -40,3 +48,4 @@ add_test(NAME dsp_fx_test COMMAND dsp_fx_test)
 add_test(NAME audio_diag_test COMMAND audio_diag_test)
 add_test(NAME depth_fits_color_test COMMAND depth_fits_color_test)
 add_test(NAME query_directory_test COMMAND query_directory_test)
+add_test(NAME delay_test COMMAND delay_test)

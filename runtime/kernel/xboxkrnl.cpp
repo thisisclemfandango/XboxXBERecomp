@@ -249,25 +249,7 @@ KERNEL_EXPORT(151, KeStallExecutionProcessor, 1) {
 }
 
 KERNEL_EXPORT(99, KeDelayExecutionThread, 3) {
-    int64_t interval = int64_t(R64(a[2]));
-    bool alertable = a[1] & 0xFF;
-    Thread* t = Current();
-    if (alertable && t && RunApcs(*t)) return kUserApc;
-    int64_t deadline = ToDeadline(interval);
-    auto now = [] {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    };
-    SuspendPoint();
-    if (interval == 0) {
-        std::this_thread::yield();
-        return kSuccess;
-    }
-    while (now() < deadline) {
-        int64_t left = deadline - now();
-        std::this_thread::sleep_for(std::chrono::nanoseconds(std::min<int64_t>(left, 2000000)));
-        if (alertable && t && RunApcs(*t)) return kUserApc;
-    }
-    return kSuccess;
+    return DelayExecution(int64_t(R64(a[2])), a[1] & 0xFF);
 }
 
 static int64_t DaysFromCivil(int64_t y, unsigned m, unsigned d) {
