@@ -2942,6 +2942,13 @@ SamplerDesc StageSampler(const State& s, int i, const DrawTextures& stages, bool
                   sd.w == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     if (border) Color(t[kTssBorderColor], sd.border);
     if (stages.info[i].shadow) {
+        // stored depth and the shader reference are both 1 - z; the Xbox border depth is not, so reverse it too.
+        // BorderColor() then maps reversed white/black onto opaque black/white
+        if (border && g_reversed_depth) {
+            sd.border[0] = 1.0f - sd.border[0];
+            sd.border[1] = 1.0f - sd.border[1];
+            sd.border[2] = 1.0f - sd.border[2];
+        }
         // the console tests texel OP r, Vulkan tests r OP texel; both reversed (g_reversed_depth) keep the OP
         bool filtered = (lin(min) || lin(mag)) && depth_linear;
         sd.min = sd.mag = filtered ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;

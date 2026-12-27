@@ -2299,6 +2299,12 @@ D3D12_SAMPLER_DESC StageSampler(const State& s, int i, const DrawTextures& stage
     sd.MaxLOD = mip ? D3D12_FLOAT32_MAX : sd.MinLOD;
     Color(t[kTssBorderColor], sd.BorderColor);
     if (stages.info[i].shadow) {
+        // stored depth and the shader reference are both 1 - z; the Xbox border depth is not, so reverse it too
+        if (g_reversed_depth) {
+            sd.BorderColor[0] = 1.0f - sd.BorderColor[0];
+            sd.BorderColor[1] = 1.0f - sd.BorderColor[1];
+            sd.BorderColor[2] = 1.0f - sd.BorderColor[2];
+        }
         // the console tests texel OP r, D3D12 tests r OP texel; with both reversed (g_reversed_depth) it is the same OP
         sd.Filter = lin(min) || lin(mag) ? D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT
                                          : D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
