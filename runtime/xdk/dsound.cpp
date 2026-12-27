@@ -2832,11 +2832,19 @@ BUFFER(SetBufferData, 3) {
     bool takes = kVoiceWithSamples && v.bytes && !v.deferred;
     return takes && !TakeVoices(v) ? kInvalidCall : 0;
 }
+// a hold waits for IDirectSound_SynchPlayback. Without that call the sound would stay silent.
+void SetSync(Voice& v, bool hold) {
+    if (hold && !HAS(IDirectSound_SynchPlayback)) {
+        LOG_FIRST(4, "dsound: synch playback requested without IDirectSound_SynchPlayback, playing immediately");
+        hold = false;
+    }
+    v.sync = hold;
+}
 BUFFER(Play, 4) {
     if (!TakeVoices(v)) return kInvalidCall;
     if (!v.playing) {
         StartSound(v);
-        v.sync = a[3] & 4 && !XDK_Voices_Shared;  // the oldest libraries do not hold a start
+        SetSync(v, a[3] & 4 && !XDK_Voices_Shared);  // the oldest libraries do not hold a start
         if (v.sync) v.pos = 0;  // a held start forgets where the sound was stopped
     }
     v.playing = true;
@@ -2869,7 +2877,7 @@ BUFFER(Pause, 2) {
     if (!IsOn(v)) return a[1];
     if (a[1] > 2) return kFail;
     v.paused = a[1] == 1;
-    v.sync = a[1] == 2;
+    SetSync(v, a[1] == 2);
     return 0;
 }
 BUFFER(SetEG, 2) { return SetEnvelope(v, a[1]); }
@@ -3220,7 +3228,7 @@ STREAM(FlushEx, 4) {
 static uint32_t PauseStream(Voice& v, uint32_t how) {
     if (how > 3) return kFail;  // 3 resumes as 0 does
     v.paused = how == 1;
-    v.sync = how == 2;
+    SetSync(v, how == 2);
     return 0;
 }
 STREAM(Pause, 2) { return PauseStream(v, a[1]); }

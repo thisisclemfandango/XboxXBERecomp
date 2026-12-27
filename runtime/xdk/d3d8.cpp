@@ -259,6 +259,7 @@ void CallerRef(uint32_t res) {
 
 void Walk(uint32_t end);
 void FlushPush();
+void ClearPushArrayDirty();
 
 // Hardware commands a caller still pushes go to a scratch buffer, rewound at every request once Walk has read it
 uint32_t ScratchPush(uint32_t bytes = 0) {
@@ -360,6 +361,10 @@ void SyncDeferred() {
     for (uint32_t s = 0; s < 4; s++) {
         uint32_t stage = kTextureState + s * kStageStates * 4;
         for (uint32_t i = 0; i < gpu::kTssBumpEnvMat00; i++) g_state.tss[s][i] = R32(stage + GuestTss(i) * 4);
+    }
+    // older libraries write palette pointers into the device without a SetPalette HLE
+    if (!HAS(D3DDevice_SetPalette) && kDevPalettes != xdk::kUnknown) {
+        for (int s = 0; s < 4; s++) g_state.palettes[s] = Dev(kDevPalettes + s * 4);
     }
 }
 
@@ -1286,6 +1291,7 @@ HLE_STDCALL(D3DDevice_SetStreamSource, 3) {
     W32(kStreams + n * kStreamSize + XDK_Stream_Buffer, vb);
     if (!same) Release(ctx, old);
     g_state.streams[n] = {vb, stride};
+    ClearPushArrayDirty();
     return 0;
 }
 
@@ -2102,6 +2108,7 @@ void Walk(uint32_t end) {
 }
 
 void FlushPush() { Walk(Dev(kDevPush)); }
+void ClearPushArrayDirty() { g_push_exec.ClearArrayDirty(); }
 }  // namespace
 }  // namespace d3d
 

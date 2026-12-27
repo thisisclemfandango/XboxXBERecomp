@@ -676,11 +676,13 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
         uint32_t code_bytes = U32(img, entry + 4);
         Effect e;
         e.state = states[i];
+        uint64_t hash = 0;
         if (code_at <= img.size() && code_bytes <= img.size() - code_at) {
             std::vector<uint8_t> code(img.begin() + code_at, img.begin() + code_at + code_bytes);
             Decrypt(keys[i], code);
             if (code.size() >= 8) std::fill_n(code.begin() + 4, 4, 0);
-            e.kind = KindOf(dsound::Hash(code));
+            hash = dsound::Hash(code);
+            e.kind = KindOf(hash);
             auto constant = [&](size_t word) { return Frac(U32(code, word * 4)); };
             // every reverb runs from its state until the title sets a listener
             if (e.kind == Kind::Reverb) e.reverb.emplace(e.state, constant(366));
@@ -693,6 +695,10 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
                 W32(e.state + kDistortionGain * 4, U32(code, 8 * 4));
                 W32(e.state + kFlags * 4, Word(e, kFlags) | kStarted);
             }
+        }
+        if (e.kind == Kind::None) {
+            LOGR("dsound: unknown effect %u hash=%016llX code=%u bytes", i, static_cast<unsigned long long>(hash),
+                 code_bytes);
         }
         kinds += " " + std::to_string(i) + " " + KindName(e.kind) + ",";
         g_effects.push_back(e);

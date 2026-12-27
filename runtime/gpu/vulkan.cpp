@@ -801,7 +801,7 @@ private:
     // F3 capture: an image CapSave shrinks to w x h and writes, colour times mul
     void CapSave(Image& src, uint32_t w, uint32_t h, float mul, const char* name);
     void CapSave(Target& t, const char* name);
-    void CapStep(const Surface& rt);
+    void CapStep(const Surface& rt, const Surface& zs);
 
     VkInstance instance_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
@@ -949,6 +949,7 @@ private:
         const PsoKey* key = nullptr;
     } last_draw_;
     CaptureLog cap_;
+    Surface cap_zs_{};
     // a texture a captured draw read, by its textures_ key: saved as the frame ends
     struct CapTex {
         uint64_t key;
@@ -3063,7 +3064,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     };
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
-    if (cap_.file) CapStep(s.rt);
+    if (cap_.file) CapStep(s.rt, s.zs);
     if (DepthCopy(s)) return;
     DrawEnd draw_end{hooks_};
     if (hooks_) hooks_->BeginDraw(s);
@@ -3263,7 +3264,7 @@ void VulkanBackend::ClearChannels(Target& t, const float col[4], uint8_t mask, c
 void VulkanBackend::Command(const State& s, uint32_t id, const float* p, uint32_t n) {
     if (!hooks_) return;
     if (cap_.file) {
-        CapStep(s.rt);
+        CapStep(s.rt, s.zs);
         fprintf(cap_.file, "%04u command %u rt %08X ds %08X\n", cap_.i++, id, s.rt.data, s.zs.data);
     }
     hooks_->Command(*this, s, id, p, n);
@@ -3273,7 +3274,7 @@ void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, 
                           float z, uint32_t stencil) {
     PerfScope perf_clear{g_perf.clear};
     if (cap_.file) {
-        CapStep(s.rt);
+        CapStep(s.rt, s.zs);
         fprintf(cap_.file, "%04u clear rt %08X ds %08X flags %X color %08X z %.3f\n", cap_.i++, s.rt.data, s.zs.data,
                 flags, color, z);
     }
@@ -3404,7 +3405,7 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
 }
 
 void VulkanBackend::FinishCapture(const Surface& front) {
-    CapStep(Surface{});
+    CapStep(Surface{}, Surface{});
     if (Target* f = FindTarget(front, false)) CapSave(*f, "final");
     for (const CapTex& t : cap_tex_) {
         char name[32];
@@ -3978,7 +3979,7 @@ void VulkanBackend::CapSave(Target& t, const char* name) {
 }
 
 // the frame moves to another target: save the one it leaves
-void VulkanBackend::CapStep(const Surface& rt) {
+void VulkanBackend::CapStep(const Surface& rt, const Surface& zs) {
     uint32_t d = rt.header ? mem::VirtualFromPhysical(rt.data) : 0;
     if (d == cap_.rt) return;
     auto it = targets_.find(TargetMapKey(cap_.rt, false));
@@ -3987,13 +3988,13 @@ void VulkanBackend::CapStep(const Surface& rt) {
         snprintf(name, sizeof(name), "%04u_%08X", cap_.i, cap_.rt);
         CapSave(it->second, name);
     }
-    auto z = targets_.find(TargetMapKey(cap_.rt, true));
-    if (cap_.rt && z != targets_.end()) {
+    if (Target* z = FindTarget(cap_zs_, true)) {
         char name[32];
-        snprintf(name, sizeof(name), "%04u_%08X_z", cap_.i, cap_.rt);
-        CapSave(z->second, name);
+        snprintf(name, sizeof(name), "%04u_%08X_z", cap_.i, z->data);
+        CapSave(*z, name);
     }
     cap_.rt = d;
+    cap_zs_ = zs;
 }
 
 void VulkanBackend::Capture(TargetBase& base, const char* tag, float mul) {
