@@ -1,4 +1,3 @@
-// NtQueryDirectoryFile search masks: empty and NULL FileName list every entry.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -36,6 +35,7 @@ void Expect(bool ok, const char* what) {
 
 constexpr uint32_t kStack = 0x80020000;
 constexpr uint32_t kScratch = 0x80021000;
+constexpr uint32_t kObjCaseInsensitive = 0x40;
 
 uint32_t g_bump = kScratch;
 
@@ -72,7 +72,7 @@ uint32_t MakeAttrs(const char* path) {
     uint32_t attrs = Alloc(12);
     W32(attrs, 0);
     W32(attrs + 4, name);
-    W32(attrs + 8, 0x40);  // OBJ_CASE_INSENSITIVE
+    W32(attrs + 8, kObjCaseInsensitive);
     return attrs;
 }
 
