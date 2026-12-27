@@ -51,7 +51,7 @@ ObjectRef UnsignaledEvent() {
     return ev;
 }
 
-}  // namespace
+}
 
 Thread* Current() { return nullptr; }
 ThreadRef CurrentRef() { return nullptr; }
@@ -68,7 +68,7 @@ const char* ExportName(uint32_t) { return "?"; }
 bool HasExport(uint32_t) { return false; }
 const char* OrdinalName(uint32_t) { return "?"; }
 
-}  // namespace kernel
+}
 
 int main(int argc, char** argv) {
     using namespace kernel;

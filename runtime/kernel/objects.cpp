@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <map>
 #include <queue>
 #include <thread>
@@ -215,10 +216,20 @@ int64_t Now100ns() {
 
 int64_t ToDeadline(int64_t due) {
     using namespace std::chrono;
+    constexpr int64_t kInf = std::numeric_limits<int64_t>::max();
+    constexpr int64_t kInfiniteRelative = std::numeric_limits<int64_t>::min();
     int64_t now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
-    if (due < 0) return now + (-due) * 100;  // negative due is relative, positive is absolute system time
-    int64_t rel = due - Now100ns();
-    return now + std::max<int64_t>(rel, 0) * 100;
+    uint64_t ticks;
+    if (due < 0) {
+        ticks = due == kInfiniteRelative ? (uint64_t(1) << 63) : uint64_t(-due);
+    } else {
+        int64_t rel = due - Now100ns();
+        ticks = rel < 0 ? 0 : uint64_t(rel);
+    }
+    constexpr uint64_t kMaxTicks = uint64_t(kInf) / 100;
+    uint64_t delay_ns = ticks > kMaxTicks ? uint64_t(kInf) : ticks * 100;
+    if (now > 0 && delay_ns > uint64_t(kInf - now)) return kInf;
+    return now + int64_t(delay_ns);
 }
 
 uint32_t DelayExecution(int64_t interval, bool alertable) {

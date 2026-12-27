@@ -168,11 +168,27 @@ std::optional<Output> Open() {
     g_device.lost = false;
     Output out;
     WAVEFORMATEXTENSIBLE wf = MixFormat();
-    bool ok = SUCCEEDED(XAudio2Create(&out.xa, 0, XAUDIO2_DEFAULT_PROCESSOR));
-    ok = ok && SUCCEEDED(out.xa->RegisterForCallbacks(&g_device));
-    ok = ok && SUCCEEDED(out.xa->CreateMasteringVoice(&out.master));
-    ok = ok && SUCCEEDED(out.xa->CreateSourceVoice(&out.voice, &wf.Format));
-    if (!ok) {
+    HRESULT hr = XAudio2Create(&out.xa, 0, XAUDIO2_DEFAULT_PROCESSOR);
+    if (FAILED(hr)) {
+        LOGE("audio: XAudio2Create failed hr=0x%08lX", static_cast<unsigned long>(hr));
+        Close(out);
+        return std::nullopt;
+    }
+    hr = out.xa->RegisterForCallbacks(&g_device);
+    if (FAILED(hr)) {
+        LOGE("audio: RegisterForCallbacks failed hr=0x%08lX", static_cast<unsigned long>(hr));
+        Close(out);
+        return std::nullopt;
+    }
+    hr = out.xa->CreateMasteringVoice(&out.master);
+    if (FAILED(hr)) {
+        LOGE("audio: CreateMasteringVoice failed hr=0x%08lX", static_cast<unsigned long>(hr));
+        Close(out);
+        return std::nullopt;
+    }
+    hr = out.xa->CreateSourceVoice(&out.voice, &wf.Format);
+    if (FAILED(hr)) {
+        LOGE("audio: CreateSourceVoice failed hr=0x%08lX", static_cast<unsigned long>(hr));
         Close(out);
         return std::nullopt;
     }
