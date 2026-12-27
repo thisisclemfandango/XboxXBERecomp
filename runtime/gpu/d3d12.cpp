@@ -34,6 +34,7 @@
 #include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/backend_common.h"
+#include "gpu/blend_factor.h"
 #include "gpu/capture.h"
 #include "gpu/render_hooks.h"
 #include "gpu/shader_builds.h"
@@ -2512,7 +2513,8 @@ void D3D12Backend::SetViewportScissor(const State& s, uint32_t gw) {
 
 void D3D12Backend::SetBlendFactorStencilRef(const State& s, uint32_t ref) {
     float bf[4];
-    Color(SimpleState(s, kMBlendColor), bf);
+    bool blend = SimpleState(s, kMBlendEnable) != 0;
+    BlendFactor(SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend), blend, SimpleState(s, kMBlendColor), bf);
     if (binds_.output && !std::memcmp(bf, binds_.blend, sizeof(bf)) && ref == binds_.stencil) return;
     cl_->OMSetBlendFactor(bf);
     cl_->OMSetStencilRef(ref);
@@ -3479,7 +3481,11 @@ bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::ve
     cl_->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
     Flush();
     uint8_t* p = nullptr;
-    rb->Map(0, nullptr, reinterpret_cast<void**>(&p));
+    HRESULT hr = rb->Map(0, nullptr, reinterpret_cast<void**>(&p));
+    if (FAILED(hr) || !p) {
+        LOGE("d3d12: read-back map failed %08X, device %08X", unsigned(hr), unsigned(dev_->GetDeviceRemovedReason()));
+        return false;
+    }
     out.resize(size_t(w) * h * 4);
     for (uint32_t y = 0; y < h; y++) std::memcpy(&out[size_t(y) * w * 4], p + size_t(y) * fp.Footprint.RowPitch, w * 4);
     rb->Unmap(0, nullptr);

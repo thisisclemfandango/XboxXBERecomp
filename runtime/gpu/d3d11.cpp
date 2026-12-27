@@ -33,6 +33,7 @@
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend_common.h"
+#include "gpu/blend_factor.h"
 #include "gpu/capture.h"
 #include "gpu/render_hooks.h"
 #include "gpu/shader_builds.h"
@@ -1868,7 +1869,8 @@ bool D3D11Backend::BindProgram(const PsoKey& k, bool wait) {
 void D3D11Backend::ApplyStates(const State& s, const PsoKey& k, uint32_t stencil_ref) {
     const States& st = EnsureStates(k);
     float factor[4];
-    Color(SimpleState(s, kMBlendColor), factor);
+    bool blend = SimpleState(s, kMBlendEnable) != 0;
+    BlendFactor(SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend), blend, SimpleState(s, kMBlendColor), factor);
     ctx_->OMSetBlendState(st.blend.Get(), factor, 0xFFFFFFFF);
     ctx_->OMSetDepthStencilState(st.depth.Get(), stencil_ref);
     ctx_->RSSetState(st.raster.Get());

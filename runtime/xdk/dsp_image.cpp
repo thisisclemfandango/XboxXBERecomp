@@ -4,6 +4,7 @@
 // write, the same storage. Effects are recognised by their decrypted code. Chorus, flanger, tremolo, echo and the
 // sample rate converters of voice chat are left out and logged.
 #include "xdk/dsp_image.h"
+#include "xdk/dsp_fx.h"
 
 #include <algorithm>
 #include <array>
@@ -71,7 +72,7 @@ void Decrypt(uint64_t key, std::span<uint8_t> data) {
     }
 }
 
-enum class Kind { None, Gain, Mixer, Mixer3911, Filter, Reverb, Crosstalk, Crosstalk3911, Delay, Distortion };
+enum class Kind { None, Gain, Mixer, Mixer3911, Filter, Reverb, Crosstalk, Crosstalk3911, Delay, Distortion, Downsample };
 
 // by the hash of the decrypted code, with 0 for the effect's state address in word 1
 Kind KindOf(uint64_t hash) {
@@ -87,6 +88,7 @@ Kind KindOf(uint64_t hash) {
         case 0xB29463726E060CC6ull: return Kind::Crosstalk3911;  // 115 words
         case 0x34177EB21606CB3Cull: return Kind::Delay;          // 78 words
         case 0xA6C32F24B03C5008ull: return Kind::Distortion;     // 85 words
+        case 0x205DF40F9FE0159Bull: return Kind::Downsample;     // 124 words, one sample in six
         default: return Kind::None;
     }
 }
@@ -436,6 +438,7 @@ struct Effect {
     Biquad biquad[2];
     std::vector<float> line;  // the delay's last inputs, then a frame's
     uint32_t at = 0;          // samples since the console's line started over
+    dspfx::Downsample downsample;
 };
 
 std::vector<Effect> g_effects;
@@ -443,6 +446,24 @@ std::map<uint32_t, Buffer> g_x;  // X memory buffers by address, as the effects 
 int32_t g_reverb_index = -1;     // the I3DL2 reverb, driven by SetI3DL2Listener
 
 uint32_t Word(const Effect& e, uint32_t i) { return R32(e.state + i * 4) & 0xFFFFFF; }
+
+int32_t ToWord(float x) {
+    int32_t w = int32_t(std::lrint(std::clamp(x, -1.0f, 1.0f) * 8388608.0f));
+    return dspfx::Sat24(w);
+}
+float FromWord(int32_t w) { return float(w) / 8388608.0f; }
+
+void Words(const Buffer& in, int32_t* out, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) out[i] = ToWord(in[i]);
+}
+void Floats(const int32_t* in, Buffer& out, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) out[i] = FromWord(in[i]);
+}
+
+int32_t SignedWord(const Effect& e, uint32_t i) {
+    uint32_t w = Word(e, i);
+    return int32_t(w & 0x800000 ? w | 0xFF000000u : w);
+}
 
 // the buffer at an X memory address; a bin's write address is its read address
 Buffer& At(uint32_t address) {
@@ -564,6 +585,20 @@ void RunCrosstalk(Effect& e, uint32_t n) {
     }
 }
 
+// input word 5, output word 6, period word 7, gain word 8. The kept samples are packed at the front
+// of the output. The encoder port those samples were written for is not on the host.
+void RunDownsample(Effect& e, uint32_t n) {
+    const Buffer& in = Pointer(e, 0);
+    Buffer& out = Pointer(e, 1);
+    bool add = Word(e, kFlags) & kAddToOutput;
+    int32_t src[kFrame], dst[kFrame] = {};
+    Words(in, src, n);
+    Words(out, dst, n);
+    uint32_t wrote = e.downsample.Run(src, dst, n, Word(e, 7), SignedWord(e, 8), add);
+    for (uint32_t i = wrote; i < n; i++) dst[i] = 0;
+    Floats(dst, out, n);
+}
+
 void RunEffect(Effect& e, uint32_t n) {
     switch (e.kind) {
         case Kind::Gain: RunGain(e, n); break;
@@ -575,6 +610,7 @@ void RunEffect(Effect& e, uint32_t n) {
         case Kind::Crosstalk3911: RunCrosstalk(e, n); break;
         case Kind::Delay: RunDelay(e, n); break;
         case Kind::Distortion: RunDistortion(e, n); break;
+        case Kind::Downsample: RunDownsample(e, n); break;
         case Kind::None: break;
     }
 }
@@ -590,6 +626,7 @@ const char* KindName(Kind k) {
         case Kind::Crosstalk3911: return "crosstalk";
         case Kind::Delay: return "delay";
         case Kind::Distortion: return "distortion";
+        case Kind::Downsample: return "downsample";
         case Kind::None: break;
     }
     return "not reproduced";
