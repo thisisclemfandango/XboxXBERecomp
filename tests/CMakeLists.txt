@@ -75,6 +75,13 @@ add_executable(frame_surfaces_test
 target_include_directories(frame_surfaces_test PRIVATE ../runtime)
 target_compile_definitions(frame_surfaces_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 
+add_executable(material_test
+    material_test.cpp
+    ../runtime/kernel/memory.cpp
+    ../runtime/core/log.cpp)
+target_include_directories(material_test PRIVATE ../runtime)
+target_compile_definitions(material_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+
 enable_testing()
 add_test(NAME pushbuffer_test COMMAND pushbuffer_test)
 add_test(NAME insert_callback_test COMMAND insert_callback_test)
@@ -89,3 +96,4 @@ add_test(NAME depth_fits_color_test COMMAND depth_fits_color_test)
 add_test(NAME query_directory_test COMMAND query_directory_test)
 add_test(NAME delay_test COMMAND delay_test)
 add_test(NAME frame_surfaces_test COMMAND frame_surfaces_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+add_test(NAME material_test COMMAND material_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
