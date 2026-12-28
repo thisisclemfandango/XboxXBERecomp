@@ -28,6 +28,7 @@ CDevice_VertexShaderHandle = 0x384  # SetVertexShader 0x1F28AE stores the handle
 CDevice_BackBufferScale   = 0x528  # D3D_InitDefaultState 0x1F56DA stores the X scale as a float
 CDevice_Viewport          = 0xA90  # D3DDevice_SetViewport 0x1EF50B stores X, GetViewport 0x1EECDB copies 6 dwords
 CDevice_ScreenSpaceOffset = 0xAA8  # D3DDevice_SetScreenSpaceOffset 0x1EFEE3 stores x + 0.53125
+CDevice_Material          = 0xAB0  # D3DDevice_SetMaterial signatures k[0]; GetMaterial reads 17 dwords
 CDevice_AutoDepth         = 0x21CC # the frame buffer init 0x1F5799 stores it, the device init 0x1F5FF3 reads it
 CDevice_VBlankCallback    = 0x2550 # the vertical blank handler 0x1F684E reads miniport + 0x190
 CDevice_VBlankEvent       = 0x2554 # D3DDevice_BlockUntilVerticalBlank 0x1EED7B clears its SignalState, waits on it

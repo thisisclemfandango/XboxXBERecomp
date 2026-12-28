@@ -26,6 +26,7 @@ CDevice_PixelShader       = 0x414  # D3DDevice_SetPixelShader 0x184084 stores th
 CDevice_VertexShader      = 0x470  # D3DDevice_SetVertexShader 0x183EF6 stores the FVF shader object 0x18F680
 CDevice_VertexShaderHandle = 0x474 # D3DDevice_SetVertexShader 0x183EFC stores the handle
 CDevice_Viewport          = 0xB00  # D3DDevice_SetViewport 0x1818ED stores X
+CDevice_Material          = 0xB18  # D3D8 3925 SetMaterial copies 17 dwords to +0xB18; GetMaterial reads them
 CDevice_AutoDepth         = 0x2198 # the frame buffer init 0x188C59 stores the depth memory, 0x188880 tests it
 CDevice_VBlankCallback    = 0x24EC # D3DDevice_SetVerticalBlankCallback 0x18115A stores it
 CDevice_VBlankEvent       = 0x24F0 # D3DDevice_BlockUntilVerticalBlank 0x181187 waits on it

@@ -6,7 +6,6 @@
 #include <fstream>
 #include <map>
 #include <string>
-#include <vector>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -18,6 +17,7 @@
 
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
+#include "xdk/material.h"
 
 namespace kernel {
 uint8_t* g_base = nullptr;
@@ -43,9 +43,7 @@ constexpr uint32_t kDevice = 0x002221D0;
 constexpr uint32_t kDeviceSize = 0x3000;
 constexpr uint32_t kMaterialSrc = 0x00226000;
 constexpr uint32_t kMaterialDst = 0x00226100;
-constexpr uint32_t kMaterialBytes = 17 * 4;
 
-// Offsets D3DDevice_SetMaterial writes and D3DDevice_GetMaterial reads.
 const std::map<std::string, uint32_t> kMaterialOff = {
     {"3911", 0xB18}, {"4039", 0xB70}, {"4134", 0x9F0}, {"4361", 0x9F0}, {"4432", 0x9F0},
     {"4531", 0x9F0}, {"4627", 0xAB0}, {"4721", 0xAB0}, {"4831", 0xAB0}, {"4928", 0xAB0},
@@ -85,18 +83,33 @@ std::string SetMaterialBody(const std::string& src) {
     return src.substr(i, end - i);
 }
 
+bool ParseSignatureMaterial(const std::string& path, uint32_t& out) {
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.find("D3DDevice_SetMaterial") == std::string::npos) continue;
+        auto k = line.find("k = [");
+        if (k == std::string::npos) return false;
+        out = uint32_t(std::stoul(line.substr(k + 5), nullptr, 0));
+        return true;
+    }
+    return false;
+}
+
 void FillMaterial(uint32_t va) {
     auto* p = static_cast<uint8_t*>(HostPtr(va));
-    for (uint32_t i = 0; i < kMaterialBytes; i++) p[i] = uint8_t(0xA0 + i);
+    for (uint32_t i = 0; i < d3d::kMaterialBytes; i++) p[i] = uint8_t(0xA0 + i);
 }
 
 bool MaterialEq(uint32_t a, uint32_t b) {
-    return std::memcmp(HostPtr(a), HostPtr(b), kMaterialBytes) == 0;
+    return std::memcmp(HostPtr(a), HostPtr(b), d3d::kMaterialBytes) == 0;
 }
 
-// What the recompiled GetMaterial does: copy 17 dwords from device + offset.
-void GuestGetMaterial(uint32_t device, uint32_t offset, uint32_t dst) {
-    std::memcpy(HostPtr(dst), HostPtr(device + offset), kMaterialBytes);
+bool MaterialZero(uint32_t va) {
+    auto* bytes = static_cast<uint8_t*>(HostPtr(va));
+    for (uint32_t i = 0; i < d3d::kMaterialBytes; i++)
+        if (bytes[i] != 0) return false;
+    return true;
 }
 
 }  // namespace
@@ -116,9 +129,8 @@ int main(int argc, char** argv) {
     const std::string d3d = std::string(sdk) + "/runtime/xdk/d3d8.cpp";
     const std::string body = SetMaterialBody(ReadFile(d3d));
     Expect(!body.empty(), "d3d8.cpp defines D3DDevice_SetMaterial");
-    const bool writes_guest = body.find("CDevice_Material") != std::string::npos ||
-                              body.find("kDevMaterial") != std::string::npos ||
-                              body.find("StoreDeviceMaterial") != std::string::npos;
+    const bool writes_guest = body.find("StoreDeviceMaterial") != std::string::npos ||
+                              body.find("CDevice_Material") != std::string::npos;
     Expect(writes_guest, "SetMaterial writes the guest CDevice material");
 
     for (const auto& [build, want] : kMaterialOff) {
@@ -132,22 +144,23 @@ int main(int argc, char** argv) {
         std::snprintf(msg, sizeof(msg), "%s CDevice_Material is 0x%X", build.c_str(), want);
         Expect(got == want, msg);
 
+        const std::string signatures = std::string(sdk) + "/xdk/" + build + "/signatures.toml";
+        uint32_t sig = 0;
+        if (ParseSignatureMaterial(signatures, sig)) {
+            std::snprintf(msg, sizeof(msg), "%s CDevice_Material matches SetMaterial k[0]", build.c_str());
+            Expect(got == sig, msg);
+        }
+
         std::memset(HostPtr(kDevice), 0, kDeviceSize);
-        std::memset(HostPtr(kMaterialDst), 0, kMaterialBytes);
+        std::memset(HostPtr(kMaterialDst), 0x5A, d3d::kMaterialBytes);
         FillMaterial(kMaterialSrc);
-        // SetMaterial stores the 68-byte material on the guest device.
-        std::memcpy(HostPtr(kDevice + got), HostPtr(kMaterialSrc), kMaterialBytes);
-        GuestGetMaterial(kDevice, got, kMaterialDst);
+        d3d::StoreDeviceMaterial(kDevice, got, kMaterialSrc);
+        d3d::LoadDeviceMaterial(kDevice, got, kMaterialDst);
         std::snprintf(msg, sizeof(msg), "%s GetMaterial readback matches SetMaterial", build.c_str());
         Expect(MaterialEq(kMaterialSrc, kMaterialDst), msg);
 
-        std::memset(HostPtr(kMaterialDst), 0x5A, kMaterialBytes);
-        GuestGetMaterial(kDevice, got, kMaterialDst);
-        bool nonzero = false;
-        auto* bytes = static_cast<uint8_t*>(HostPtr(kMaterialDst));
-        for (uint32_t i = 0; i < kMaterialBytes; i++) nonzero = nonzero || bytes[i] != 0;
         std::snprintf(msg, sizeof(msg), "%s GetMaterial is not the zero material after SetMaterial", build.c_str());
-        Expect(nonzero, msg);
+        Expect(!MaterialZero(kMaterialDst), msg);
     }
 
     if (g_fails) {
