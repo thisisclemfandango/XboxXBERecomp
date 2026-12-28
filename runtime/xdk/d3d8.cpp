@@ -36,6 +36,7 @@
 #include "xdk/immediate.h"
 #include "xdk/insert_callback.h"
 #include "xdk/layout.h"
+#include "xdk/material.h"
 #include "xdk/push_exec.h"
 
 using namespace kernel;
@@ -545,8 +546,8 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
     XDK_REQUIRE("d3d", XDK_KEY(CDevice_Push), XDK_KEY(CDevice_PushThreshold), XDK_KEY(CDevice_BaseVertex),
                 XDK_KEY(CDevice_IndexBuffer), XDK_KEY(CDevice_ZScale), XDK_KEY(CDevice_SuperSampleX),
                 XDK_KEY(CDevice_SuperSampleY), XDK_KEY(CDevice_Transforms), XDK_KEY(CDevice_Textures),
-                XDK_KEY(CDevice_RenderTarget), XDK_KEY(CDevice_Depth), XDK_KEY(CDevice_SwapCount),
-                XDK_KEY(CDevice_Size),
+                XDK_KEY(CDevice_Material), XDK_KEY(CDevice_RenderTarget), XDK_KEY(CDevice_Depth),
+                XDK_KEY(CDevice_SwapCount), XDK_KEY(CDevice_Size),
                 XDK_KEY(DirtyFlags_Texture), XDK_KEY(TextureState_Stage), XDK_KEY(Stream_Size),
                 XDK_KEY(Stream_Stride), XDK_KEY(Stream_Buffer));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
@@ -1221,10 +1222,12 @@ HLE_STDCALL(D3DDevice_GetProjectionViewportMatrix, 1) {
     return 0;
 }
 
+// the device copy is what GetMaterial reads
 HLE_STDCALL(D3DDevice_SetMaterial, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     FlushPush();
-    std::memcpy(g_state.material.data(), HostPtr(a[0]), 17 * 4);
+    std::memcpy(g_state.material.data(), HostPtr(a[0]), kMaterialBytes);
+    StoreDeviceMaterial(kDevice, XDK_CDevice_Material, a[0]);
     return 0;
 }
 
