@@ -8,11 +8,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
 #include <iterator>
 #include <map>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -23,6 +25,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <objbase.h>
+#include <shellapi.h>
+
+#pragma comment(lib, "shell32.lib")
 
 #include <imgui_internal.h>
 
@@ -84,6 +90,7 @@ enum class RowId {
     MaxFps,
     FpsCounter,
     ColourBlind,
+    FmvScale,
     Renderer,
     Msaa,
     Aniso,
@@ -96,6 +103,7 @@ enum class RowId {
     Player4,
     TextureReplacement,
     TextureDumping,
+    OpenTexturePacks,
     DumpFormat,
 };
 
@@ -115,6 +123,7 @@ constexpr Row kRows[] = {
     {RowId::MaxFps, "MAX FRAME RATE"},
     {RowId::FpsCounter, "FPS COUNTER"},
     {RowId::ColourBlind, "COLOUR BLIND MODE"},
+    {RowId::FmvScale, "FMV SCALE"},
     {RowId::Heading, "GRAPHICS"},
     {RowId::Renderer, "RENDERER"},
     {RowId::Msaa, "MSAA"},
@@ -130,6 +139,7 @@ constexpr Row kRows[] = {
     {RowId::Heading, "TEXTURES"},
     {RowId::TextureReplacement, "TEXTURE REPLACEMENT"},
     {RowId::TextureDumping, "TEXTURE DUMPING"},
+    {RowId::OpenTexturePacks, "OPEN TEXTURE PACKS FOLDER"},
     {RowId::DumpFormat, "DUMP FORMAT"},
 };
 
@@ -379,6 +389,9 @@ void Step(RowId id, int step, Settings& s) {
             else StepPlayer(s, PlayerOf(id), step);
             break;
         case RowId::DumpFormat: s.texture_dump_format = uint32_t(Wrap(int(s.texture_dump_format), step, 2)); break;
+        case RowId::FmvScale:
+            s.fmv_scale = s.fmv_scale == FmvScale::Fill ? FmvScale::FourByThree : FmvScale::Fill;
+            break;
         default: break;
     }
 }
@@ -417,6 +430,7 @@ std::string Text(RowId id, Settings& s) {
         case RowId::Player3:
         case RowId::Player4: return PlayerText(s.players[PlayerOf(id)]);
         case RowId::DumpFormat: return kDumpFormatNames[std::min(s.texture_dump_format, 1u)];
+        case RowId::FmvScale: return s.fmv_scale == FmvScale::Fill ? "FILL" : "4:3";
         default: return "";
     }
 }
@@ -771,9 +785,24 @@ int ValueBlock(const RowBox& box, const char* value, const ImVec4& text, bool fo
     return step;
 }
 
+void OpenTexturePacksFolder() {
+    std::filesystem::path dir = ExeDir() / "textures" / "replacement";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    std::thread([dir] {
+        HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        ShellExecuteW(nullptr, L"explore", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (SUCCEEDED(com)) CoUninitialize();
+    }).detach();
+}
+
 void DrawRow(const Row& r) {
     if (r.id == RowId::Heading || r.id == RowId::InputDevices) {
         Section(r.label);
+        return;
+    }
+    if (r.id == RowId::OpenTexturePacks) {
+        if (ButtonRow(r.label)) OpenTexturePacksFolder();
         return;
     }
     std::string value = Text(r.id, Get());

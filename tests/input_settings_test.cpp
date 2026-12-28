@@ -223,6 +223,7 @@ const app::GameInfo app::kGame = {
 namespace app {
 
 std::filesystem::path ExeDir() { return g_exe_dir; }
+int Instance() { return 0; }
 void* Window() { return nullptr; }
 
 }  // namespace app

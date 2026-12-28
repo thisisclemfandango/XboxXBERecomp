@@ -94,6 +94,7 @@ target_compile_definitions(material_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_executable(settings_defaults_test
     settings_defaults_test.cpp
     ../runtime/app/settings.cpp
+    ../runtime/app/user_data.cpp
     ../runtime/app/panel.cpp
     ../runtime/core/input_tune.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp
@@ -102,15 +103,25 @@ add_executable(settings_defaults_test
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp)
 target_include_directories(settings_defaults_test PRIVATE ../runtime ${imgui_SOURCE_DIR})
 target_compile_definitions(settings_defaults_test PRIVATE _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(settings_defaults_test PRIVATE tomlplusplus::tomlplusplus user32 gdi32)
+target_link_libraries(settings_defaults_test PRIVATE tomlplusplus::tomlplusplus user32 gdi32 shell32 ole32)
 
 add_executable(input_settings_test
     input_settings_test.cpp
     ../runtime/app/settings.cpp
+    ../runtime/app/user_data.cpp
     ../runtime/core/input_tune.cpp)
 target_include_directories(input_settings_test PRIVATE ../runtime)
 target_compile_definitions(input_settings_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(input_settings_test PRIVATE tomlplusplus::tomlplusplus user32)
+
+add_executable(save_backup_test
+    save_backup_test.cpp
+    ../runtime/app/settings.cpp
+    ../runtime/app/user_data.cpp
+    ../runtime/core/input_tune.cpp)
+target_include_directories(save_backup_test PRIVATE ../runtime)
+target_compile_definitions(save_backup_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(save_backup_test PRIVATE tomlplusplus::tomlplusplus user32)
 
 enable_testing()
 add_test(NAME pushbuffer_test COMMAND pushbuffer_test)
@@ -130,3 +141,4 @@ add_test(NAME frame_surfaces_test COMMAND frame_surfaces_test "${CMAKE_CURRENT_S
 add_test(NAME material_test COMMAND material_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
 add_test(NAME settings_defaults_test COMMAND settings_defaults_test)
 add_test(NAME input_settings_test COMMAND input_settings_test)
+add_test(NAME save_backup_test COMMAND save_backup_test)
