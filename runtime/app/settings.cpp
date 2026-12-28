@@ -196,6 +196,11 @@ void Save() {
     if (f) MoveFileExW(tmp.c_str(), File().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
+void ExitToWindows() {
+    Save();
+    if (HWND hwnd = static_cast<HWND>(Window())) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+}
+
 void LogSettings() {
     std::ostringstream text;
     text << Table();

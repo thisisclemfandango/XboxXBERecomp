@@ -38,8 +38,8 @@ struct Settings {
     uint32_t colour_blind = 0;       // 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
     bool vsync = true;
     bool hdr_output = true;          // HDR10 on a display with Windows HDR on
-    uint32_t msaa = 0;               // samples a pixel, 0 off
-    uint32_t aniso = 0;              // 0 off
+    uint32_t msaa = 4;               // samples a pixel, 0 off
+    uint32_t aniso = 16;             // 0 off
     Renderer renderer = DefaultRenderer();  // one that fails to start, or loses the GPU, gives way to the others
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
     bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe
@@ -54,6 +54,7 @@ struct Settings {
 Settings& Get();
 void Load();
 void Save();
+void ExitToWindows();  // Save, then close the window
 bool GameKeepsPlayers();  // GameInfo::save writes player1 itself: the runtime then leaves the ports alone
 int KeyboardPort();       // the port the settings give the keyboard and mouse, -1 for none
 void LogSettings();  // every setting, as the settings file has them

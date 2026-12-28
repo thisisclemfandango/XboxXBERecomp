@@ -3,6 +3,11 @@ project(xbe_sdk_tests LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+include(FetchContent)
+FetchContent_Declare(tomlplusplus GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git GIT_TAG v3.4.0 GIT_SHALLOW TRUE)
+FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG v1.91.0 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(tomlplusplus imgui)
+
 add_executable(pushbuffer_test pushbuffer_test.cpp ../runtime/xdk/push_exec.cpp)
 target_include_directories(pushbuffer_test PRIVATE ../runtime)
 
@@ -86,6 +91,18 @@ add_executable(material_test
 target_include_directories(material_test PRIVATE ../runtime)
 target_compile_definitions(material_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 
+add_executable(settings_defaults_test
+    settings_defaults_test.cpp
+    ../runtime/app/settings.cpp
+    ../runtime/app/panel.cpp
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp)
+target_include_directories(settings_defaults_test PRIVATE ../runtime ${imgui_SOURCE_DIR})
+target_compile_definitions(settings_defaults_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(settings_defaults_test PRIVATE tomlplusplus::tomlplusplus user32 gdi32)
+
 enable_testing()
 add_test(NAME pushbuffer_test COMMAND pushbuffer_test)
 add_test(NAME insert_callback_test COMMAND insert_callback_test)
@@ -102,3 +119,4 @@ add_test(NAME query_directory_test COMMAND query_directory_test)
 add_test(NAME delay_test COMMAND delay_test)
 add_test(NAME frame_surfaces_test COMMAND frame_surfaces_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
 add_test(NAME material_test COMMAND material_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+add_test(NAME settings_defaults_test COMMAND settings_defaults_test)

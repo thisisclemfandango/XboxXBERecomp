@@ -506,6 +506,7 @@ enum Button : uint16_t {
     kA = 0x1000,
     kB = 0x2000,
     kX = 0x4000,
+    kY = 0x8000,
 };
 constexpr uint16_t kOpenButtons = kBack | kStart;  // held together, F10
 uint16_t g_held_buttons = 0;
@@ -816,31 +817,37 @@ bool FooterButton(const char* label, const char* button, float width) {
     return ImGui::Button((text + "###" + label).c_str(), ImVec2(width, 0));
 }
 
-// B, X and A press them too. On anything but an option A is that item's own press
 void DrawButtons() {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(g_hint);
     ImGui::SameLine();
     const Tab* tab = GameTab();
     bool settings = !tab || tab->restore;
-    int count = settings ? 3 : 1;
     float bw = ImGui::GetFontSize() * 8;
+    const char* exit_shown = g_controller ? "Exit to Windows (Y)" : "Exit to Windows";
+    float exit_w = std::max(bw, ImGui::CalcTextSize(exit_shown).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+    int count = settings ? 4 : 2;
+    float buttons_w = bw * float(settings ? 3 : 1) + exit_w;
     float gaps = ImGui::GetStyle().ItemSpacing.x * float(count - 1);
-    float pad = ImGui::GetContentRegionAvail().x - bw * float(count) - gaps;
+    float pad = ImGui::GetContentRegionAvail().x - buttons_w - gaps;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(pad, 0.0f));
     bool asking = g_confirming;
     bool back = FooterButton("Back", "B", bw);
     if (back || (Pressed(kB) && !asking)) Toggle();
-    if (!settings) return;
+    if (settings) {
+        ImGui::SameLine();
+        bool defaults = FooterButton("Defaults", "X", bw);
+        if (defaults || Pressed(kX)) g_confirming = true;
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!g_display_held);
+        bool apply = FooterButton("Apply", "A", bw);
+        ImGui::EndDisabled();
+        if (Pressed(kA) && g_on_option && !asking) apply = true;
+        if (apply && g_display_held) ApplyHeld();
+    }
     ImGui::SameLine();
-    bool defaults = FooterButton("Defaults", "X", bw);
-    if (defaults || Pressed(kX)) g_confirming = true;
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!g_display_held);
-    bool apply = FooterButton("Apply", "A", bw);
-    ImGui::EndDisabled();
-    if (Pressed(kA) && g_on_option && !asking) apply = true;
-    if (apply && g_display_held) ApplyHeld();
+    bool exit = FooterButton("Exit to Windows", "Y", exit_w);
+    if (!asking && (exit || Pressed(kY))) app::ExitToWindows();
 }
 
 int PushColors() {
