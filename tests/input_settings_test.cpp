@@ -53,6 +53,17 @@ void TestDeadzone() {
     input::ApplyRadialDeadzone(x, y, 20);
     Expect(x == 0 && y == 0, "values inside the deadzone become 0");
 
+    const int dead = int(32767.0 * 20.0 / 100.0);
+    x = int16_t(dead);
+    y = 0;
+    input::ApplyRadialDeadzone(x, y, 20);
+    Expect(x == 0 && y == 0, "the deadzone edge itself stays 0");
+
+    x = int16_t(dead + 80);
+    y = 0;
+    input::ApplyRadialDeadzone(x, y, 20);
+    Expect(x > 0 && x < 400, "just outside the deadzone starts near 0");
+
     int16_t a = 10000, b = 0;
     input::ApplyRadialDeadzone(a, b, 20);
     int16_t c = 20000, d = 0;
@@ -90,6 +101,11 @@ void TestInvert() {
     input::ApplyStickSettings(pad, 0, true, true);
     Expect(pad.lx == 1200 && pad.ly == -800, "left stick is not inverted");
     Expect(pad.rx == -1500 && pad.ry == 900, "invert_x and invert_y flip right-stick axes only");
+
+    pad.rx = INT16_MIN;
+    pad.ry = INT16_MIN;
+    input::ApplyStickSettings(pad, 0, true, true);
+    Expect(pad.rx == INT16_MAX && pad.ry == INT16_MAX, "invert of INT16_MIN stays in range");
 }
 
 void TestRumbleGate() {
@@ -117,6 +133,22 @@ void TestBindingsIdentity() {
     Expect(out.analog[0] == 0xFF && out.analog[4] == 0xFF && out.analog[6] == 80,
            "identity controller binds keep analog buttons and triggers");
     Expect(out.lx == 1234 && out.ry == -2222, "identity controller binds keep sticks");
+
+    input::Bindings rebound = input::DefaultBindings();
+    rebound.button[size_t(input::Action::A)] = input::PadButton::B;
+    rebound.button[size_t(input::Action::B)] = input::PadButton::A;
+    rebound.button[size_t(input::Action::Start)] = input::PadButton::None;
+    rebound.button[size_t(input::Action::Back)] = input::PadButton::Start;
+    input::Pad swapped;
+    swapped.connected = true;
+    swapped.analog[0] = 0xFF;
+    swapped.analog[1] = 0x80;
+    swapped.buttons = 0x0010;
+    input::Pad remapped;
+    input::ApplyControllerBindings(swapped, remapped, rebound);
+    Expect(remapped.analog[0] == 0x80 && remapped.analog[1] == 0xFF, "controller remap swaps A and B");
+    Expect((remapped.buttons & 0x0020) != 0 && (remapped.buttons & 0x0010) == 0,
+           "controller remap can send Start to Back");
 }
 
 bool SameBindings(const input::Bindings& a, const input::Bindings& b) {

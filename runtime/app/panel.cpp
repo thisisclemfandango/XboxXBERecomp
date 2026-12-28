@@ -559,8 +559,8 @@ void SendKeys(uint16_t buttons) {
 enum class Capture { None, Key, Button };
 Capture g_capture = Capture::None;
 input::Action g_capture_action = input::Action::A;
-bool g_capture_wait = false;  // the press that started capture is still down
-bool g_capture_ate = false;   // Message took a key this frame
+bool g_capture_wait = false;
+bool g_capture_ate = false;
 
 void CancelCapture() {
     g_capture = Capture::None;
@@ -609,7 +609,9 @@ void ReadController() {
     if (OpenHeld(held) && (pressed & kOpenButtons)) Switch();
     if (g_capture != Capture::None && IsOpen()) {
         input::Pad physical = front ? input::HeldPhysical() : input::Pad{};
-        if (physical.analog[1]) {  // B cancels
+        bool capturing_back = g_capture == Capture::Button && g_capture_action == input::Action::Back;
+        bool cancel = capturing_back ? physical.analog[1] != 0 : (physical.buttons & kBack) != 0;
+        if (cancel) {
             CancelCapture();
         } else if (g_capture == Capture::Button) {
             if (g_capture_wait) {
@@ -810,8 +812,6 @@ bool WentAround(int step) {
     return up != (step > 0);
 }
 
-// Pages, the settings first, then INPUT, then the game's tabs
-
 int g_page = 0;
 std::atomic<bool> g_focus_first{true};  // the page's first row takes the focus
 
@@ -837,7 +837,6 @@ void FinishCaptureKey(uint16_t vk) {
     Save();
 }
 
-// a bind row: the value on the right, Activate starts capture
 bool BindRow(const char* label, const char* value) {
     if (t_reading) return false;
     RowBox box = MeasureRow();
@@ -898,7 +897,7 @@ void DrawInputPage() {
     Section("CONTROLLER");
     for (size_t i = 0; i < size_t(input::Action::Count); i++) {
         input::Action action = input::Action(i);
-        if (action >= input::Action::LeftStickLeft) continue;  // sticks stay analog
+        if (input::StickAction(action)) continue;
         const char* value = (g_capture == Capture::Button && g_capture_action == action)
                                 ? "..."
                                 : input::ButtonLabel(s.bindings.button[i]);
@@ -1261,7 +1260,7 @@ void Draw(double fps) {
     ImGuiIO& io = ImGui::GetIO();
     ReadController();
     if (g_capture != Capture::None || g_capture_ate) {
-        io.ClearInputKeys();  // the captured press is not overlay navigation
+        io.ClearInputKeys();
         g_capture_ate = false;
     }
     io.KeyRepeatRate = 0.1f;  // held arrows step ten times a second, ImGui's twenty is too fast for settings

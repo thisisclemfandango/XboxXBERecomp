@@ -56,7 +56,8 @@ SDL_Gamepad* PadOn(int port) {
     return slot >= 0 ? g_pads[slot] : nullptr;
 }
 
-// SDL into the pad Poll used to return, identity mapping
+int16_t FlipY(int axis) { return int16_t(-1 - axis); }  // -32768 has no positive
+
 void ReadPad(SDL_Gamepad* pad, Pad& p) {
     p.connected = true;
     constexpr SDL_GamepadButton kButtons[] = {
@@ -64,21 +65,18 @@ void ReadPad(SDL_Gamepad* pad, Pad& p) {
         SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_START,     SDL_GAMEPAD_BUTTON_BACK,
         SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK};
     for (int i = 0; i < 8; i++) p.buttons |= uint16_t(SDL_GetGamepadButton(pad, kButtons[i]) << i);
-    // A B X Y black white
     constexpr SDL_GamepadButton kAnalog[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
                                              SDL_GAMEPAD_BUTTON_WEST,  SDL_GAMEPAD_BUTTON_NORTH,
                                              SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER};
     for (int i = 0; i < 6; i++) p.analog[i] = SDL_GetGamepadButton(pad, kAnalog[i]) ? 0xFF : 0;
     auto axis = [&](SDL_GamepadAxis a) { return int(SDL_GetGamepadAxis(pad, a)); };
-    // 0 to 32767 into 0 to 255
     p.analog[6] = uint8_t(std::max(axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0) >> 7);
     p.analog[7] = uint8_t(std::max(axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), 0) >> 7);
     // SDL's sticks have y down
-    // not plain negation: -32768 has no positive
     p.lx = int16_t(axis(SDL_GAMEPAD_AXIS_LEFTX));
-    p.ly = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_LEFTY));
+    p.ly = FlipY(axis(SDL_GAMEPAD_AXIS_LEFTY));
     p.rx = int16_t(axis(SDL_GAMEPAD_AXIS_RIGHTX));
-    p.ry = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_RIGHTY));
+    p.ry = FlipY(axis(SDL_GAMEPAD_AXIS_RIGHTY));
 }
 
 bool KeyDown(uint16_t vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
@@ -133,16 +131,16 @@ Pad Poll(int port) {
         UpdatePads();
         if (SDL_Gamepad* pad = PadOn(port)) ReadPad(pad, physical);
     }
-    t_polled = physical.buttons;  // overlay Back+Start stays on the physical buttons
+    t_polled = physical.buttons;
     Pad mapped;
     const app::Settings& s = app::Get();
     ApplyControllerBindings(physical, mapped, s.bindings);
-    ApplyStickSettings(mapped, s.stick_deadzone, s.invert_x, s.invert_y);
     // the keyboard and mouse stand in for a controller on their port, so the title never sees it unplugged
     if (app::kGame.keyboard && port == app::KeyboardPort()) {
         mapped.connected = true;
         ApplyKeyboardBindings(mapped, s.bindings, KeyDown);
     }
+    ApplyStickSettings(mapped, s.stick_deadzone, s.invert_x, s.invert_y);
     if (app::kGame.pad) app::kGame.pad(port, mapped);
     return mapped;
 }

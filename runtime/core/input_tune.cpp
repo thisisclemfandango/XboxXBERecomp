@@ -1,4 +1,3 @@
-// stick tune, rumble gate and the bind tables, no SDL and no host headers
 #include "core/input_tune.h"
 
 #include <algorithm>
@@ -20,33 +19,50 @@ struct ActionInfo {
     PadButton button;
 };
 
-// default binds: keyboard VKs as integers, controller identity with Poll
+constexpr uint16_t kVkTab = 0x09;
+constexpr uint16_t kVkReturn = 0x0D;
+constexpr uint16_t kVkShift = 0x10;
+constexpr uint16_t kVkSpace = 0x20;
+constexpr uint16_t kVkLeft = 0x25;
+constexpr uint16_t kVkUp = 0x26;
+constexpr uint16_t kVkRight = 0x27;
+constexpr uint16_t kVkDown = 0x28;
+
 constexpr ActionInfo kActionInfo[kActions] = {
-    {"A", "a", 0x20, PadButton::A},                              // VK_SPACE
-    {"B", "b", 0x10, PadButton::B},                              // VK_SHIFT
-    {"X", "x", 0x45, PadButton::X},                              // E
-    {"Y", "y", 0x51, PadButton::Y},                              // Q
-    {"BLACK", "black", 0x52, PadButton::RightShoulder},          // R, Poll analog[4] is RB
-    {"WHITE", "white", 0x54, PadButton::LeftShoulder},           // T, Poll analog[5] is LB
-    {"START", "start", 0x0D, PadButton::Start},                  // VK_RETURN
-    {"BACK", "back", 0x09, PadButton::Back},                     // VK_TAB
-    {"DPAD UP", "dpad_up", 0x26, PadButton::DpadUp},             // VK_UP
-    {"DPAD DOWN", "dpad_down", 0x28, PadButton::DpadDown},
-    {"DPAD LEFT", "dpad_left", 0x25, PadButton::DpadLeft},
-    {"DPAD RIGHT", "dpad_right", 0x27, PadButton::DpadRight},
-    {"LEFT THUMB", "left_thumb", 0x46, PadButton::LeftThumb},    // F
-    {"RIGHT THUMB", "right_thumb", 0x47, PadButton::RightThumb}, // G
-    {"LEFT TRIGGER", "left_trigger", 0x5A, PadButton::LeftTrigger},   // Z
-    {"RIGHT TRIGGER", "right_trigger", 0x43, PadButton::RightTrigger}, // C
-    {"LEFT STICK LEFT", "left_stick_left", 0x41, PadButton::None},     // A
-    {"LEFT STICK RIGHT", "left_stick_right", 0x44, PadButton::None},   // D
-    {"LEFT STICK UP", "left_stick_up", 0x57, PadButton::None},         // W
-    {"LEFT STICK DOWN", "left_stick_down", 0x53, PadButton::None},     // S
-    {"RIGHT STICK LEFT", "right_stick_left", 0x4A, PadButton::None},   // J
-    {"RIGHT STICK RIGHT", "right_stick_right", 0x4C, PadButton::None}, // L
-    {"RIGHT STICK UP", "right_stick_up", 0x49, PadButton::None},       // I
-    {"RIGHT STICK DOWN", "right_stick_down", 0x4B, PadButton::None},   // K
+    {"A", "a", kVkSpace, PadButton::A},
+    {"B", "b", kVkShift, PadButton::B},
+    {"X", "x", 'E', PadButton::X},
+    {"Y", "y", 'Q', PadButton::Y},
+    {"BLACK", "black", 'R', PadButton::RightShoulder},
+    {"WHITE", "white", 'T', PadButton::LeftShoulder},
+    {"START", "start", kVkReturn, PadButton::Start},
+    {"BACK", "back", kVkTab, PadButton::Back},
+    {"DPAD UP", "dpad_up", kVkUp, PadButton::DpadUp},
+    {"DPAD DOWN", "dpad_down", kVkDown, PadButton::DpadDown},
+    {"DPAD LEFT", "dpad_left", kVkLeft, PadButton::DpadLeft},
+    {"DPAD RIGHT", "dpad_right", kVkRight, PadButton::DpadRight},
+    {"LEFT THUMB", "left_thumb", 'F', PadButton::LeftThumb},
+    {"RIGHT THUMB", "right_thumb", 'G', PadButton::RightThumb},
+    {"LEFT TRIGGER", "left_trigger", 'Z', PadButton::LeftTrigger},
+    {"RIGHT TRIGGER", "right_trigger", 'C', PadButton::RightTrigger},
+    {"LEFT STICK LEFT", "left_stick_left", 'A', PadButton::None},
+    {"LEFT STICK RIGHT", "left_stick_right", 'D', PadButton::None},
+    {"LEFT STICK UP", "left_stick_up", 'W', PadButton::None},
+    {"LEFT STICK DOWN", "left_stick_down", 'S', PadButton::None},
+    {"RIGHT STICK LEFT", "right_stick_left", 'J', PadButton::None},
+    {"RIGHT STICK RIGHT", "right_stick_right", 'L', PadButton::None},
+    {"RIGHT STICK UP", "right_stick_up", 'I', PadButton::None},
+    {"RIGHT STICK DOWN", "right_stick_down", 'K', PadButton::None},
 };
+
+constexpr int kAnalogA = 0;
+constexpr int kAnalogB = 1;
+constexpr int kAnalogX = 2;
+constexpr int kAnalogY = 3;
+constexpr int kAnalogBlack = 4;  // Poll fills this from the right shoulder
+constexpr int kAnalogWhite = 5;  // Poll fills this from the left shoulder
+constexpr int kAnalogLeftTrigger = 6;
+constexpr int kAnalogRightTrigger = 7;
 
 struct KeyInfo {
     uint16_t vk;
@@ -132,7 +148,6 @@ void KeepLarger(int16_t& axis, int16_t want) {
     if (AxisMag(want) > AxisMag(axis)) axis = want;
 }
 
-// physical Poll layout: analog[4] is black from RB, analog[5] is white from LB
 uint8_t PhysicalAnalog(const Pad& pad, PadButton button) {
     switch (button) {
         case PadButton::DpadUp: return (pad.buttons & 0x0001) ? 0xFF : 0;
@@ -143,14 +158,14 @@ uint8_t PhysicalAnalog(const Pad& pad, PadButton button) {
         case PadButton::Back: return (pad.buttons & 0x0020) ? 0xFF : 0;
         case PadButton::LeftThumb: return (pad.buttons & 0x0040) ? 0xFF : 0;
         case PadButton::RightThumb: return (pad.buttons & 0x0080) ? 0xFF : 0;
-        case PadButton::A: return pad.analog[0];
-        case PadButton::B: return pad.analog[1];
-        case PadButton::X: return pad.analog[2];
-        case PadButton::Y: return pad.analog[3];
-        case PadButton::RightShoulder: return pad.analog[4];
-        case PadButton::LeftShoulder: return pad.analog[5];
-        case PadButton::LeftTrigger: return pad.analog[6];
-        case PadButton::RightTrigger: return pad.analog[7];
+        case PadButton::A: return pad.analog[kAnalogA];
+        case PadButton::B: return pad.analog[kAnalogB];
+        case PadButton::X: return pad.analog[kAnalogX];
+        case PadButton::Y: return pad.analog[kAnalogY];
+        case PadButton::RightShoulder: return pad.analog[kAnalogBlack];
+        case PadButton::LeftShoulder: return pad.analog[kAnalogWhite];
+        case PadButton::LeftTrigger: return pad.analog[kAnalogLeftTrigger];
+        case PadButton::RightTrigger: return pad.analog[kAnalogRightTrigger];
         default: return 0;
     }
 }
@@ -158,14 +173,16 @@ uint8_t PhysicalAnalog(const Pad& pad, PadButton button) {
 void ApplyAction(Pad& pad, Action action, uint8_t analog) {
     if (!analog) return;
     switch (action) {
-        case Action::A: pad.analog[0] = std::max(pad.analog[0], analog); break;
-        case Action::B: pad.analog[1] = std::max(pad.analog[1], analog); break;
-        case Action::X: pad.analog[2] = std::max(pad.analog[2], analog); break;
-        case Action::Y: pad.analog[3] = std::max(pad.analog[3], analog); break;
-        case Action::Black: pad.analog[4] = std::max(pad.analog[4], analog); break;
-        case Action::White: pad.analog[5] = std::max(pad.analog[5], analog); break;
-        case Action::LeftTrigger: pad.analog[6] = std::max(pad.analog[6], analog); break;
-        case Action::RightTrigger: pad.analog[7] = std::max(pad.analog[7], analog); break;
+        case Action::A: pad.analog[kAnalogA] = std::max(pad.analog[kAnalogA], analog); break;
+        case Action::B: pad.analog[kAnalogB] = std::max(pad.analog[kAnalogB], analog); break;
+        case Action::X: pad.analog[kAnalogX] = std::max(pad.analog[kAnalogX], analog); break;
+        case Action::Y: pad.analog[kAnalogY] = std::max(pad.analog[kAnalogY], analog); break;
+        case Action::Black: pad.analog[kAnalogBlack] = std::max(pad.analog[kAnalogBlack], analog); break;
+        case Action::White: pad.analog[kAnalogWhite] = std::max(pad.analog[kAnalogWhite], analog); break;
+        case Action::LeftTrigger: pad.analog[kAnalogLeftTrigger] = std::max(pad.analog[kAnalogLeftTrigger], analog); break;
+        case Action::RightTrigger:
+            pad.analog[kAnalogRightTrigger] = std::max(pad.analog[kAnalogRightTrigger], analog);
+            break;
         case Action::Start: pad.buttons |= 0x0010; break;
         case Action::Back: pad.buttons |= 0x0020; break;
         case Action::DpadUp: pad.buttons |= 0x0001; break;
@@ -205,7 +222,7 @@ void ApplyRadialDeadzone(int16_t& x, int16_t& y, uint32_t percent) {
     }
     constexpr double kFull = 32767.0;
     double scaled = (mag - dead) / (kFull - dead) * kFull;
-    if (scaled > kFull) scaled = kFull;  // stick corners past 32767
+    if (scaled > kFull) scaled = kFull;
     const double s = scaled / mag;
     x = ClampAxis(double(x) * s);
     y = ClampAxis(double(y) * s);
@@ -351,8 +368,10 @@ const char* ButtonName(PadButton b) {
     return "none";
 }
 
+bool StickAction(Action a) { return a >= Action::LeftStickLeft && a < Action::Count; }
+
 void ApplyControllerBindings(const Pad& physical, Pad& out, const Bindings& bindings) {
-    out = physical;  // sticks and triggers first, digital rebuilt below
+    out = physical;
     out.buttons = 0;
     for (uint8_t& v : out.analog) v = 0;
     for (size_t i = 0; i < kActions; i++) {
