@@ -151,6 +151,7 @@ const app::GameInfo app::kGame = {
 namespace app {
 
 std::filesystem::path ExeDir() { return g_exe_dir; }
+int Instance() { return 0; }
 void* Window() { return g_hwnd; }
 void ApplyDisplay() {}
 float PanelTextPixels(float) { return 13.0f; }

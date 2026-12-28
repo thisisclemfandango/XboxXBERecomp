@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "app/game_info.h"
@@ -13,6 +14,7 @@ namespace app {
 
 enum class DisplayMode : uint32_t { Fullscreen, Borderless, Windowed };
 inline constexpr uint32_t kFpsCapRefresh = 1;  // fps_cap: the monitor's refresh rate
+enum class FmvScale : uint32_t { FourByThree = 0, Fill = 1 };
 
 // what draws the frame
 enum class Renderer : uint32_t { D3D11, D3D12, Vulkan };
@@ -45,6 +47,7 @@ struct Settings {
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
     bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
+    FmvScale fmv_scale = FmvScale::FourByThree;
     bool async_shaders = true;         // draws wait for new shaders off the render thread, settings file only
     bool pause_on_focus_loss = true;   // the game and its sound stop while the window is in the background
     uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
@@ -88,6 +91,37 @@ bool Widescreen();
 float FrameAspect();
 
 std::filesystem::path ExeDir();
+
+enum class UserDataMode { External, Portable };
+
+struct UserDataQuery {
+    std::filesystem::path exe_dir;
+    std::filesystem::path local_appdata;
+    std::wstring game_name;
+    std::string settings_name;
+    std::string hdd_name;
+    bool portable_marker;  // exe_dir / "portable" exists
+};
+
+struct UserDataPaths {
+    std::filesystem::path root;
+    std::filesystem::path saves;
+    std::filesystem::path settings;
+    std::filesystem::path backups;
+    UserDataMode mode;
+};
+
+inline constexpr int kSaveBackupKeep = 5;
+
+std::string SanitizeGameDirName(std::wstring_view name);
+UserDataPaths ResolveUserData(const UserDataQuery& query);  // pure, no process globals
+void PrepareUserData();
+const UserDataPaths& UserData();
+std::filesystem::path UserDataDir();  // live root; before PrepareUserData, ExeDir()
+bool BackupSaves(const std::filesystem::path& saves, const std::filesystem::path& backups, int keep = kSaveBackupKeep);
+FmvScale CurrentFmvScale();
+const char* FmvScaleToml(FmvScale scale);
+bool ParseFmvScale(std::string_view text, FmvScale& out);
 // the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
 // image (.iso), which it mounts as D:; false after telling the player what is missing
 struct GameFiles {

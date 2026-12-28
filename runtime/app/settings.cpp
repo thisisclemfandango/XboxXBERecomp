@@ -1,4 +1,4 @@
-// the settings file beside the exe
+// the settings file in the user data folder
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -8,12 +8,14 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <toml++/toml.hpp>
@@ -42,7 +44,7 @@ Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
     return fallback;
 }
 
-std::filesystem::path File() { return ExeDir() / kGame.settings; }
+std::filesystem::path File() { return UserDataDir() / kGame.settings; }
 
 using Port = Settings::Port;
 constexpr int kPorts = Settings::kPorts;
@@ -166,6 +168,10 @@ void Load() {
     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
+    if (auto scale = t["fmv_scale"].value<std::string>()) {
+        FmvScale parsed;
+        if (ParseFmvScale(*scale, parsed)) s.fmv_scale = parsed;
+    }
     s.async_shaders = t["async_shaders"].value_or(s.async_shaders);
     s.join_ip = t["join_ip"].value_or(s.join_ip);
     s.pause_on_focus_loss = t["pause_on_focus_loss"].value_or(s.pause_on_focus_loss);
@@ -204,6 +210,7 @@ toml::table Table() {
                   {"custom_textures", s.custom_textures},
                   {"dump_textures", s.dump_textures},
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
+                  {"fmv_scale", FmvScaleToml(s.fmv_scale)},
                   {"async_shaders", s.async_shaders},
                   {"join_ip", s.join_ip},
                   {"pause_on_focus_loss", s.pause_on_focus_loss},
@@ -354,6 +361,24 @@ float FrameAspect() {
 float RenderScale(uint32_t guest_height) {
     float h = CachedOutput().height * (Get().render_percent / 100.0f);
     return guest_height ? std::max(h / guest_height, 0.1f) : 1.0f;
+}
+
+FmvScale CurrentFmvScale() { return Get().fmv_scale; }
+
+const char* FmvScaleToml(FmvScale scale) { return scale == FmvScale::Fill ? "fill" : "4:3"; }
+
+bool ParseFmvScale(std::string_view text, FmvScale& out) {
+    if (text == "4:3") {
+        out = FmvScale::FourByThree;
+        return true;
+    }
+    std::string lower(text);
+    for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (lower == "fill") {
+        out = FmvScale::Fill;
+        return true;
+    }
+    return false;
 }
 
 }  // namespace app
