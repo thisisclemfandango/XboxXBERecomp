@@ -29,6 +29,7 @@
 #include "app/app.h"
 #include "audio/audio.h"
 #include "core/input.h"
+#include "core/input_tune.h"
 #include "gpu/backend.h"
 #include "gpu/backend_common.h"
 
@@ -476,6 +477,17 @@ void RestoreDefaults() {
     Save();
 }
 
+void RestoreInputDefaults() {
+    Settings& s = Get();
+    s.stick_deadzone = input::kDeadzoneDefault;
+    s.invert_x = false;
+    s.invert_y = false;
+    s.rumble_enabled = true;
+    s.bindings = input::DefaultBindings();
+    StopMotors();
+    Save();
+}
+
 // shown dimmed and left as it is
 bool Greyed(RowId id) {
     if (id == RowId::Renderer) return !RendererChoice();
@@ -544,6 +556,50 @@ void SendKeys(uint16_t buttons) {
     g_sent_buttons = buttons;
 }
 
+enum class Capture { None, Key, Button };
+Capture g_capture = Capture::None;
+input::Action g_capture_action = input::Action::A;
+bool g_capture_wait = false;
+bool g_capture_ate = false;
+
+void CancelCapture() {
+    g_capture = Capture::None;
+    g_capture_wait = false;
+}
+
+bool PadHeld(const input::Pad& pad) {
+    if (pad.buttons) return true;
+    for (uint8_t v : pad.analog)
+        if (v) return true;
+    return false;
+}
+
+input::PadButton FirstPadButton(const input::Pad& pad) {
+    if (pad.buttons & 0x0001) return input::PadButton::DpadUp;
+    if (pad.buttons & 0x0002) return input::PadButton::DpadDown;
+    if (pad.buttons & 0x0004) return input::PadButton::DpadLeft;
+    if (pad.buttons & 0x0008) return input::PadButton::DpadRight;
+    if (pad.buttons & 0x0010) return input::PadButton::Start;
+    if (pad.buttons & 0x0020) return input::PadButton::Back;
+    if (pad.buttons & 0x0040) return input::PadButton::LeftThumb;
+    if (pad.buttons & 0x0080) return input::PadButton::RightThumb;
+    if (pad.analog[0]) return input::PadButton::A;
+    if (pad.analog[1]) return input::PadButton::B;
+    if (pad.analog[2]) return input::PadButton::X;
+    if (pad.analog[3]) return input::PadButton::Y;
+    if (pad.analog[5]) return input::PadButton::LeftShoulder;
+    if (pad.analog[4]) return input::PadButton::RightShoulder;
+    if (pad.analog[6]) return input::PadButton::LeftTrigger;
+    if (pad.analog[7]) return input::PadButton::RightTrigger;
+    return input::PadButton::None;
+}
+
+void FinishCaptureButton(input::PadButton button) {
+    Get().bindings.button[size_t(g_capture_action)] = button;
+    CancelCapture();
+    Save();
+}
+
 void ReadController() {
     bool front = GetForegroundWindow() == static_cast<HWND>(Window());
     uint16_t held = front ? input::HeldOnAnyController() : 0;
@@ -551,6 +607,23 @@ void ReadController() {
     g_held_buttons = held;
     if (pressed) g_controller = g_show_focus = true;
     if (OpenHeld(held) && (pressed & kOpenButtons)) Switch();
+    if (g_capture != Capture::None && IsOpen()) {
+        input::Pad physical = front ? input::HeldPhysical() : input::Pad{};
+        bool capturing_back = g_capture == Capture::Button && g_capture_action == input::Action::Back;
+        bool cancel = capturing_back ? physical.analog[1] != 0 : (physical.buttons & kBack) != 0;
+        if (cancel) {
+            CancelCapture();
+        } else if (g_capture == Capture::Button) {
+            if (g_capture_wait) {
+                if (!PadHeld(physical)) g_capture_wait = false;
+            } else if (input::PadButton button = FirstPadButton(physical); button != input::PadButton::None) {
+                FinishCaptureButton(button);
+            }
+        }
+        g_pressed_buttons = 0;
+        SendKeys(0);
+        return;
+    }
     g_pressed_buttons = IsOpen() ? pressed : 0;
     // a button held since before the panel opened does nothing on it
     SendKeys(IsOpen() ? held & (g_sent_buttons | pressed) : 0);
@@ -739,16 +812,107 @@ bool WentAround(int step) {
     return up != (step > 0);
 }
 
-// Pages, the settings first and then the game's tabs
-
 int g_page = 0;
 std::atomic<bool> g_focus_first{true};  // the page's first row takes the focus
 
-int PageCount() { return int(g_tabs.size()) + 1; }
+int PageCount() { return int(g_tabs.size()) + 2; }
 
-const char* PageTitle(int page) { return page ? g_tabs[size_t(page - 1)].title : "RECOMP SETTINGS"; }
+const char* PageTitle(int page) {
+    if (page == 0) return "RECOMP SETTINGS";
+    if (page == 1) return "INPUT";
+    return g_tabs[size_t(page - 2)].title;
+}
 
-const Tab* GameTab() { return g_page ? &g_tabs[size_t(g_page - 1)] : nullptr; }
+const Tab* GameTab() { return g_page >= 2 ? &g_tabs[size_t(g_page - 2)] : nullptr; }
+
+void StartCapture(Capture kind, input::Action action) {
+    g_capture = kind;
+    g_capture_action = action;
+    g_capture_wait = kind == Capture::Button;
+}
+
+void FinishCaptureKey(uint16_t vk) {
+    Get().bindings.key[size_t(g_capture_action)] = vk;
+    CancelCapture();
+    Save();
+}
+
+bool BindRow(const char* label, const char* value) {
+    if (t_reading) return false;
+    RowBox box = MeasureRow();
+    ImGui::PushID(label);
+    bool picked = ImGui::Selectable("##row", false, ImGuiSelectableFlags_AllowOverlap, ImVec2(box.row_w, box.row_h));
+    const ImVec4& text = TextOn(Lit());
+    bool focused = FillFocused();
+    if (focused) g_on_option = true;
+    ImGui::PushStyleColor(ImGuiCol_Text, text);
+    RowLabel(box, label);
+    float pad = (box.value_w - ImGui::CalcTextSize(value).x) * 0.5f;
+    float value_x = box.row_x + box.row_w - box.block_w + box.row_h + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetCursorPos(ImVec2(value_x + std::max(pad, 0.0f), box.row_y));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(text, "%s", value);
+    ImGui::PopStyleColor();
+    ImGui::PopID();
+    EndRow(box);
+    return picked || (focused && (ImGui::IsKeyPressed(ImGuiKey_Space) || Pressed(kA)));
+}
+
+void DrawInputPage() {
+    Settings& s = Get();
+    if (g_capture == Capture::Key) SetHint("PRESS A KEY");
+    else if (g_capture == Capture::Button) SetHint("PRESS A BUTTON");
+
+    std::string deadzone = std::to_string(s.stick_deadzone) + "%";
+    if (int step = OptionRow("STICK DEADZONE", deadzone.c_str())) {
+        s.stick_deadzone = uint32_t(StepRange(int(s.stick_deadzone), 0, int(input::kDeadzoneMax), 1, step));
+        Save();
+    }
+    if (OptionRow("INVERT X", s.invert_x ? "ON" : "OFF")) {
+        s.invert_x = !s.invert_x;
+        Save();
+    }
+    if (OptionRow("INVERT Y", s.invert_y ? "ON" : "OFF")) {
+        s.invert_y = !s.invert_y;
+        Save();
+    }
+    if (OptionRow("RUMBLE", s.rumble_enabled ? "ON" : "OFF")) {
+        s.rumble_enabled = !s.rumble_enabled;
+        if (!s.rumble_enabled) StopMotors();
+        Save();
+    }
+
+    Section("KEYBOARD");
+    for (size_t i = 0; i < size_t(input::Action::Count); i++) {
+        input::Action action = input::Action(i);
+        const char* value = (g_capture == Capture::Key && g_capture_action == action)
+                                ? "..."
+                                : input::KeyLabel(s.bindings.key[i]);
+        ImGui::PushID("key");
+        if (BindRow(input::ActionLabel(action), value) && g_capture == Capture::None)
+            StartCapture(Capture::Key, action);
+        ImGui::PopID();
+    }
+
+    Section("CONTROLLER");
+    for (size_t i = 0; i < size_t(input::Action::Count); i++) {
+        input::Action action = input::Action(i);
+        if (input::StickAction(action)) continue;
+        const char* value = (g_capture == Capture::Button && g_capture_action == action)
+                                ? "..."
+                                : input::ButtonLabel(s.bindings.button[i]);
+        ImGui::PushID("pad");
+        if (BindRow(input::ActionLabel(action), value) && g_capture == Capture::None)
+            StartCapture(Capture::Button, action);
+        ImGui::PopID();
+    }
+
+    if (ButtonRow("RESET BINDINGS")) {
+        s.bindings = input::DefaultBindings();
+        CancelCapture();
+        Save();
+    }
+}
 
 // one tab a page, as wide as they share the line; LB / RB step them
 void DrawTabs() {
@@ -758,6 +922,7 @@ void DrawTabs() {
     if (step) {
         g_page = Wrap(g_page, step, count);
         g_focus_first = true;
+        CancelCapture();
     }
     ImGui::PushStyleColor(ImGuiCol_Tab, g_colors.tab);
     ImGui::PushStyleColor(ImGuiCol_TabHovered, g_colors.tab_hovered);
@@ -774,7 +939,10 @@ void DrawTabs() {
             ImGui::PushStyleColor(ImGuiCol_Text, i == g_page ? open : g_colors.text);
             ImGuiTabItemFlags select = step && i == g_page ? ImGuiTabItemFlags_SetSelected : 0;
             if (ImGui::BeginTabItem(PageTitle(i), nullptr, select)) {
-                if (!step) g_page = i;
+                if (!step && g_page != i) {
+                    g_page = i;
+                    CancelCapture();
+                } else if (!step) g_page = i;
                 ImGui::EndTabItem();
             }
             ImGui::PopStyleColor();
@@ -786,7 +954,9 @@ void DrawTabs() {
 }
 
 void RestorePage() {
+    CancelCapture();
     if (const Tab* tab = GameTab()) tab->restore();
+    else if (g_page == 1) RestoreInputDefaults();
     else RestoreDefaults();
 }
 
@@ -935,6 +1105,7 @@ void DrawPanel() {
         if (g_focus_first || off_rows) ImGui::SetKeyboardFocusHere();
         g_focus_first = false;
         if (const Tab* tab = GameTab()) tab->draw();
+        else if (g_page == 1) DrawInputPage();
         else DrawRows();
         // past the last row is the first; the keyboard reaches the tabs and the footer there instead
         ImGui::NavMoveRequestTryWrapping(ImGui::GetCurrentWindow(), ImGuiNavMoveFlags_LoopY);
@@ -1082,11 +1253,16 @@ void Toggle() {
     }
     g_open.store(!IsOpen(), std::memory_order_relaxed);
     g_display_held = false;
+    CancelCapture();
 }
 
 void Draw(double fps) {
     ImGuiIO& io = ImGui::GetIO();
     ReadController();
+    if (g_capture != Capture::None || g_capture_ate) {
+        io.ClearInputKeys();
+        g_capture_ate = false;
+    }
     io.KeyRepeatRate = 0.1f;  // held arrows step ten times a second, ImGui's twenty is too fast for settings
     // whole pixels, or the rows' rounding makes the list longer as it scrolls and its end is never reached
     io.FontGlobalScale = PanelTextPixels(io.DisplaySize.y) / ImGui::GetFont()->FontSize;
@@ -1106,6 +1282,13 @@ bool Message(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
         return true;
     }
     bool pressed = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && !(lp & (1 << 30));  // bit 30: a held key's repeat
+    if (g_capture != Capture::None && pressed) {
+        g_capture_ate = true;
+        if (wp == VK_ESCAPE) CancelCapture();
+        else if (wp != VK_F10 && g_capture == Capture::Key) FinishCaptureKey(uint16_t(wp));
+        *result = 0;
+        return true;
+    }
     if (!pressed || (wp != VK_F10 && !(wp == VK_ESCAPE && IsOpen()))) return false;
     Switch();
     *result = 0;

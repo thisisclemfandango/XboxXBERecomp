@@ -20,6 +20,7 @@
 
 #include "app/app.h"
 #include "audio/audio.h"
+#include "core/input_tune.h"
 #include "core/log.h"
 #include "gpu/backend.h"
 
@@ -80,6 +81,37 @@ void LoadPlayers(const toml::table& t, Settings& s) {
     std::copy(std::begin(read), std::end(read), s.players);
 }
 
+void LoadBindings(const toml::table& t, input::Bindings& bindings) {
+    if (const toml::table* keys = t["keyboard_bindings"].as_table()) {
+        for (size_t i = 0; i < size_t(input::Action::Count); i++) {
+            input::Action action = input::Action(i);
+            if (auto name = (*keys)[input::ActionKey(action)].value<std::string>()) {
+                uint16_t vk = 0;
+                if (input::ParseKeyName(*name, vk)) bindings.key[i] = vk;
+            }
+        }
+    }
+    if (const toml::table* buttons = t["controller_bindings"].as_table()) {
+        for (size_t i = 0; i < size_t(input::Action::Count); i++) {
+            input::Action action = input::Action(i);
+            if (auto name = (*buttons)[input::ActionKey(action)].value<std::string>()) {
+                input::PadButton button = input::PadButton::None;
+                if (input::ParseButtonName(*name, button)) bindings.button[i] = button;
+            }
+        }
+    }
+}
+
+toml::table SaveBindings(const input::Bindings& bindings, bool keyboard) {
+    toml::table table;
+    for (size_t i = 0; i < size_t(input::Action::Count); i++) {
+        input::Action action = input::Action(i);
+        if (keyboard) table.insert(input::ActionKey(action), input::KeyName(bindings.key[i]));
+        else table.insert(input::ActionKey(action), input::ButtonName(bindings.button[i]));
+    }
+    return table;
+}
+
 }  // namespace
 
 // Wine and Proton run Vulkan natively and Direct3D through a translation layer
@@ -138,6 +170,11 @@ void Load() {
     s.join_ip = t["join_ip"].value_or(s.join_ip);
     s.pause_on_focus_loss = t["pause_on_focus_loss"].value_or(s.pause_on_focus_loss);
     s.audio_output = std::min(t["audio_output"].value_or(s.audio_output), audio::kOutputMono);
+    s.stick_deadzone = std::min(t["stick_deadzone"].value_or(s.stick_deadzone), input::kDeadzoneMax);
+    s.invert_x = t["invert_x"].value_or(s.invert_x);
+    s.invert_y = t["invert_y"].value_or(s.invert_y);
+    s.rumble_enabled = t["rumble_enabled"].value_or(s.rumble_enabled);
+    LoadBindings(t, s.bindings);
     for (const Option& o : kGame.options) {
         if (o.flag) *o.flag = t[o.key].value_or(*o.flag);
         else *o.value = t[o.key].value_or(*o.value);
@@ -170,7 +207,13 @@ toml::table Table() {
                   {"async_shaders", s.async_shaders},
                   {"join_ip", s.join_ip},
                   {"pause_on_focus_loss", s.pause_on_focus_loss},
-                  {"audio_output", int64_t(s.audio_output)}};
+                  {"audio_output", int64_t(s.audio_output)},
+                  {"stick_deadzone", int64_t(s.stick_deadzone)},
+                  {"invert_x", s.invert_x},
+                  {"invert_y", s.invert_y},
+                  {"rumble_enabled", s.rumble_enabled}};
+    t.insert("keyboard_bindings", SaveBindings(s.bindings, true));
+    t.insert("controller_bindings", SaveBindings(s.bindings, false));
     if (!GameKeepsPlayers())
         for (int i = 0; i < kPorts; i++) t.insert(PlayerKey(i), PortName(s.players[i]));
     // a game setting under a runtime key is the one kept
