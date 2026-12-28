@@ -1,4 +1,3 @@
-// Immediate-mode XYZRHW: FVF 0x104 / 0x144 packing, shader bind, and screen-space attributes.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -39,7 +38,6 @@ void Write(float* attr, uint32_t method, float value, float*& slot, bool& last) 
     Expect(d3d::WriteImmediateAttribute(attr, method, Bits(value), slot, last), "vertex data method accepted");
 }
 
-// mask of FVF 0x104: position and texcoord 0. 0x144 adds diffuse.
 constexpr uint32_t kMask104 = (1u << 0) | (1u << 9);
 constexpr uint32_t kMask144 = (1u << 0) | (1u << 3) | (1u << 9);
 
@@ -59,21 +57,23 @@ void TestFvfStrides() {
 
 void TestImmediateLayout() {
     gpu::VertexShader vs104, vs144;
-    d3d::MakeImmediateLayout(vs104, kMask104);
-    d3d::MakeImmediateLayout(vs144, kMask144);
+    d3d::MakeImmediateLayout(vs104, kMask104, true);
+    d3d::MakeImmediateLayout(vs144, kMask144, true);
     Expect(d3d::ImmediateStride(kMask104) == 32, "immediate 0x104 packs two FLOAT4 slots");
     Expect(vs104.stream_stride[0] == 32, "immediate 0x104 layout stride is 32");
     Expect(vs104.inputs[0].type == 0x42 && vs104.inputs[0].offset == 0, "immediate 0x104 position at offset 0");
     Expect(vs104.inputs[9].type == 0x42 && vs104.inputs[9].offset == 16, "immediate 0x104 texcoord at offset 16");
+    Expect(vs104.pretransformed, "immediate 0x104 layout keeps XYZRHW");
     Expect(d3d::ImmediateStride(kMask144) == 48, "immediate 0x144 packs three FLOAT4 slots");
     Expect(vs144.stream_stride[0] == 48, "immediate 0x144 layout stride is 48");
     Expect(vs144.inputs[3].offset == 16, "immediate 0x144 diffuse follows position");
     Expect(vs144.inputs[9].offset == 32, "immediate 0x144 texcoord follows diffuse");
+    Expect(vs144.pretransformed, "immediate 0x144 layout keeps XYZRHW");
 }
 
 void BindImmediate(gpu::State& s, uint32_t fvf, uint32_t mask) {
     auto vs = std::make_shared<gpu::VertexShader>();
-    d3d::MakeImmediateLayout(*vs, mask);
+    d3d::MakeImmediateLayout(*vs, mask, d3d::FvfPretransformed(fvf));
     s.vs = vs;
     s.vs_handle = fvf | 1;
 }
@@ -106,8 +106,7 @@ void TestScreenSpaceAttributes() {
     float* slot = nullptr;
     bool last = false;
 
-    // Immediate vertices commit on the last position component, so texcoords are written first.
-    Write(attr, 0x1A90, 0.0f, slot, last);  // texcoord 0 u, slot 9
+    Write(attr, 0x1A90, 0.0f, slot, last);
     CommitIfPosition(attr, slot, last, mask, verts);
     Write(attr, 0x1A94, 0.0f, slot, last);
     CommitIfPosition(attr, slot, last, mask, verts);
@@ -139,7 +138,6 @@ void TestScreenSpaceAttributes() {
            "second 0x104 position keeps screen x y and rhw");
     Expect(packed[12] == 1.0f && packed[13] == 1.0f, "second 0x104 texcoord packed after position");
 
-    // 2D and 3D position variants fill z = 0 / rhw = 1 without dropping XYZRHW components
     for (float& v : attr) v = 0;
     verts.clear();
     mask = 0;
@@ -159,7 +157,6 @@ void TestScreenSpaceAttributes() {
     Expect(verts[0] == 11.0f && verts[1] == 22.0f && verts[2] == 0.25f && verts[3] == 1.0f,
            "3D XYZRHW position keeps z and sets rhw to 1");
 
-    // 0x144: diffuse between position and texcoord, colour bytes unpacked
     for (float& v : attr) v = 0;
     verts.clear();
     mask = 0;

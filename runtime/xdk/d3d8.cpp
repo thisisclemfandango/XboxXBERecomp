@@ -16,6 +16,7 @@
 #include <iterator>
 #include <map>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1553,6 +1554,8 @@ std::shared_ptr<gpu::VertexShader> KeptShader(gpu::VertexShader vs) {
     uint64_t key = gpu::Hash(vs.program.data(), vs.program.size() * 4);
     key = gpu::Hash(vs.inputs.data(), sizeof(vs.inputs), key);
     key = gpu::Hash(vs.stream_stride.data(), sizeof(vs.stream_stride), key);
+    uint32_t pretransformed = vs.pretransformed ? 1u : 0u;
+    key = gpu::Hash(&pretransformed, 4, key);
     auto& kept = g_selected[key];
     if (!kept) kept = std::make_shared<gpu::VertexShader>(std::move(vs));
     return kept;
@@ -1575,8 +1578,11 @@ std::shared_ptr<gpu::VertexShader> SelectedShader(uint32_t handle, uint32_t slot
 // the bound shader's program with SetVertexShaderInput's layout, looked up again when either changes
 std::shared_ptr<gpu::VertexShader> InputShader() {
     std::shared_ptr<gpu::VertexShader> bound = g_state.vs_handle & 1 ? g_state.vs : nullptr;
-    if (g_vertex_input.made && g_vertex_input.bound == bound) return g_vertex_input.made;
+    bool pretransformed = !bound && FvfPretransformed(g_state.vs_handle);
+    if (g_vertex_input.made && g_vertex_input.bound == bound && g_vertex_input.made->pretransformed == pretransformed)
+        return g_vertex_input.made;
     gpu::VertexShader vs = g_vertex_input.layout;
+    vs.pretransformed = pretransformed;
     if (bound) {
         vs.program = bound->program;
         vs.program_type = bound->program_type;
@@ -1897,7 +1903,7 @@ void EndPrimitive() {
         std::shared_ptr<gpu::VertexShader> from, vs;
     };
     // the render thread tells shaders apart by pointer: one object per program and slot set, the program kept alive
-    static std::map<std::pair<gpu::VertexShader*, uint32_t>, Made> made;
+    static std::map<std::tuple<gpu::VertexShader*, uint32_t, bool>, Made> made;
     static std::vector<float> packed;
     uint32_t prim = g_im_prim, count = uint32_t(g_im_vertices.size() / 64), handle = g_state.vs_handle;
     g_im_prim = 0;
@@ -1911,9 +1917,9 @@ void EndPrimitive() {
         if (gpu::g_calls) gpu::g_calls.Add("immediate draw prim %u left out, no vertices", prim);
         return;
     }
-    if (!(handle & 1) && (handle & 0xE) == 4) LOG_FIRST(1, "d3d: pretransformed immediate mode vertices are not supported");
     auto bound = g_state.vs, from = handle & 1 ? bound : nullptr;
-    Made& m = made[{from.get(), g_im_mask}];
+    bool pretransformed = FvfPretransformed(handle);
+    Made& m = made[{from.get(), g_im_mask, pretransformed}];
     if (!m.vs) {
         m.from = from;
         m.vs = std::make_shared<gpu::VertexShader>();
@@ -1921,7 +1927,7 @@ void EndPrimitive() {
             m.vs->program = from->program;
             m.vs->program_type = from->program_type;
         }
-        MakeImmediateLayout(*m.vs, g_im_mask);
+        MakeImmediateLayout(*m.vs, g_im_mask, pretransformed);
     }
     PackImmediateVertices(g_im_vertices.data(), count, g_im_mask, packed);
     g_state.vs = m.vs;
@@ -1934,8 +1940,8 @@ void EndPrimitive() {
 // a begin/end or vertex data method opens, feeds or draws the immediate primitive; false for any other method
 bool ApplyImmediate(uint32_t m, uint32_t v) {
     float* a = g_im_attr;
-    bool last = true;  // the slot's last component
-    if (m == 0x17FC) {  // begin/end, 0 ends
+    bool last = true;
+    if (m == kPushBeginEnd) {
         if (v) {
             g_im_prim = v;
             g_im_mask = 0;
