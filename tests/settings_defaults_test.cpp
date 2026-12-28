@@ -182,6 +182,7 @@ namespace input {
 
 bool PadConnected(int) { return false; }
 uint16_t HeldOnAnyController() { return 0; }
+Pad HeldPhysical() { return {}; }
 uint16_t PolledButtons() { return 0; }
 void Rumble(int, uint16_t, uint16_t) {}
 

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "app/game_info.h"
+#include "core/input_tune.h"
 
 // the host side: window, settings
 namespace app {
@@ -49,6 +50,11 @@ struct Settings {
     uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
     Port players[kPorts] = {{true, 0}, {false, 1}, {false, 2}, {false, 3}};  // guest ports 0 to 3
     std::string join_ip;                   // co-op: a host past the LAN the system link search also asks
+    uint32_t stick_deadzone = input::kDeadzoneDefault;  // 0..40 percent
+    bool invert_x = false;
+    bool invert_y = false;
+    bool rumble_enabled = true;
+    input::Bindings bindings{};
 };
 
 Settings& Get();
