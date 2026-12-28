@@ -339,7 +339,7 @@ State SpriteStageZero(const State& s);
 
 // console texels across the box each tap on target t averages in a pass into rt, 0 for a plain tap
 float TapBox(const State& s, int stage, const TargetBase& t, const TargetBase& rt, uint32_t guest_w,
-             const Assembled& a);
+             const Assembled& a, bool linear);
 
 // draw constants
 void FillSurfaceConstants(const State& s, GuestExtent size, DrawConstants& c);

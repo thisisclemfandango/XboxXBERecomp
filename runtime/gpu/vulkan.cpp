@@ -2428,7 +2428,7 @@ VkImageView VulkanBackend::BindTargetTexture(const State& s, const Assembled& a,
     info.kind = kTex2D;
     Target* rt = FindTarget(s.rt, false);
     float k = float(t.w) / (t.gw * stages.k[stage]);
-    float tap_box = rt && rt != &t ? TapBox(s, stage, t, *rt, guest_w_, a) : 0.0f;
+    float tap_box = rt && rt != &t ? TapBox(s, stage, t, *rt, guest_w_, a, d.linear) : 0.0f;
     if (!t.depth && box && k > kUpscaledMin && tap_box > 0) {
         stages.wide[stage] = k;
         stages.wide_box[stage] = tap_box;
