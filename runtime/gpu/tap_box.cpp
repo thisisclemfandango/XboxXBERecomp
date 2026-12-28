@@ -28,7 +28,7 @@ bool ReadUv(const Assembled& a, int reg, uint32_t v, float uv[2]) {
 }
 
 bool StageUvSpan(const State& s, int stage, const Assembled& a, float& du, float& dv) {
-    if (s.vs_handle & 1) return false;
+    if ((s.vs_handle & 1) && s.vs && !s.vs->program.empty()) return false;
     if (!a.pretransformed) {
         uint32_t tci = s.tss[size_t(stage)][kTssTexCoordIndex];
         uint32_t ttf = s.tss[size_t(stage)][kTssTextureTransformFlags];
