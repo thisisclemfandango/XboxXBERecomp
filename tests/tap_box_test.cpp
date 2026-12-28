@@ -1,5 +1,6 @@
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <vector>
 
 #include "gpu/backend_common.h"
@@ -64,6 +65,21 @@ int main() {
     gpu::TargetBase back = Target(640, 480);
     float one_to_one = gpu::TapBox(s, 0, pot, back, kGuestW, copy, false);
     Expect(one_to_one == 0, "1:1 1024x512 UV 0..0.625,0..0.9375 onto 640x480 skips the shrink box");
+
+    gpu::State decl = s;
+    decl.vs_handle |= 1;
+    decl.vs = std::make_shared<gpu::VertexShader>();
+    decl.vs->pretransformed = true;
+    float decl_copy = gpu::TapBox(decl, 0, pot, back, kGuestW, copy, false);
+    Expect(decl_copy == 0,
+           "declaration-only Begin/End 1:1 1024x512 UV 0..0.625,0..0.9375 onto 640x480 skips the shrink box");
+
+    gpu::State prog = s;
+    prog.vs_handle |= 1;
+    prog.vs = std::make_shared<gpu::VertexShader>();
+    prog.vs->program = {0, 0, 0, 1};
+    float prog_copy = gpu::TapBox(prog, 0, pot, back, kGuestW, copy, false);
+    Expect(prog_copy > 0, "programmable vertex shader falls back to allocation compare");
 
     std::vector<QuadVertex> full_verts;
     gpu::Assembled full = MakeQuad(full_verts, -0.5f, -0.5f, 319.5f, 239.5f, 0.0f, 0.0f, 1.0f, 1.0f);
