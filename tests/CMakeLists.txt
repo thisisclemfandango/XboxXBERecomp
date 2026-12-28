@@ -50,6 +50,10 @@ add_executable(depth_fits_color_test depth_fits_color_test.cpp)
 target_include_directories(depth_fits_color_test PRIVATE ../runtime)
 target_compile_definitions(depth_fits_color_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 
+add_executable(tap_box_test tap_box_test.cpp ../runtime/gpu/tap_box.cpp)
+target_include_directories(tap_box_test PRIVATE ../runtime)
+target_compile_definitions(tap_box_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+
 add_executable(query_directory_test
     query_directory_test.cpp
     ../runtime/kernel/files.cpp
@@ -93,6 +97,7 @@ add_test(NAME audio_diag_test COMMAND audio_diag_test)
 add_test(NAME output_layout_test COMMAND output_layout_test)
 add_test(NAME xaudio2_output_test COMMAND xaudio2_output_test)
 add_test(NAME depth_fits_color_test COMMAND depth_fits_color_test)
+add_test(NAME tap_box_test COMMAND tap_box_test)
 add_test(NAME query_directory_test COMMAND query_directory_test)
 add_test(NAME delay_test COMMAND delay_test)
 add_test(NAME frame_surfaces_test COMMAND frame_surfaces_test "${CMAKE_CURRENT_SOURCE_DIR}/..")

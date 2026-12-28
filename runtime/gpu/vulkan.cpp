@@ -700,10 +700,10 @@ private:
     bool DepthPass(Image& src, Image& dst);
     bool BindTargets(const State& s);
     void EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh);
-    bool BindStageTexturesAndTargets(const State& s, DrawTextures& stages);
-    VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
-    VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
-                                  DrawTextures& stages);
+    bool BindStageTexturesAndTargets(const State& s, const Assembled& a, DrawTextures& stages);
+    VkImageView BindTexture(const State& s, const Assembled& a, int stage, DrawTextures& stages);
+    VkImageView BindTargetTexture(const State& s, const Assembled& a, int stage, const TextureDesc& d, Target& t,
+                                  bool box, DrawTextures& stages);
     // a texture drawn level by level: its level targets in one image, by level 0's address
     struct TargetMips {
         Image img;
@@ -2374,19 +2374,19 @@ void VulkanBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawS
     shader_src_[sh.vkey] = sh.vh;
 }
 
-bool VulkanBackend::BindStageTexturesAndTargets(const State& s, DrawTextures& stages) {
+bool VulkanBackend::BindStageTexturesAndTargets(const State& s, const Assembled& a, DrawTextures& stages) {
     draw_rt_ = bound_rt_;
     draw_ds_ = bound_ds_;
     {
         PerfScope perf_bind{g_perf.bind};
-        for (int i = 0; i < int(kStages); i++) stages.view[i] = BindTexture(s, i, stages);
+        for (int i = 0; i < int(kStages); i++) stages.view[i] = BindTexture(s, a, i, stages);
     }
     // a texture's target may have been made again under the bound ones
     if (bound_rt_ != draw_rt_ || bound_ds_ != draw_ds_) return BindTargets(s);
     return true;
 }
 
-VkImageView VulkanBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
+VkImageView VulkanBackend::BindTexture(const State& s, const Assembled& a, int stage, DrawTextures& stages) {
     TexInfo& info = stages.info[stage];
     info = {};
     stages.rt[stage] = false;
@@ -2407,14 +2407,14 @@ VkImageView VulkanBackend::BindTexture(const State& s, int stage, DrawTextures& 
     // the memory holds whichever was written last
     bool colour = tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed;
     if (colour && !(z && z->written > tit->second.written)) {
-        return BindTargetTexture(s, stage, d, tit->second, box, stages);
+        return BindTargetTexture(s, a, stage, d, tit->second, box, stages);
     }
     if (z) return BindDepthBits(d, *z, stage, stages);
     return BindGuestTexture(s, stage, d, fi, stages);
 }
 
-VkImageView VulkanBackend::BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
-                                             DrawTextures& stages) {
+VkImageView VulkanBackend::BindTargetTexture(const State& s, const Assembled& a, int stage, const TextureDesc& d,
+                                             Target& t, bool box, DrawTextures& stages) {
     TexInfo& info = stages.info[stage];
     if (&t == draw_ds_) return VK_NULL_HANDLE;
     bool feedback = &t == draw_rt_;
@@ -2428,7 +2428,7 @@ VkImageView VulkanBackend::BindTargetTexture(const State& s, int stage, const Te
     info.kind = kTex2D;
     Target* rt = FindTarget(s.rt, false);
     float k = float(t.w) / (t.gw * stages.k[stage]);
-    float tap_box = rt && rt != &t ? TapBox(s, stage, t, *rt, guest_w_) : 0.0f;
+    float tap_box = rt && rt != &t ? TapBox(s, stage, t, *rt, guest_w_, a, d.linear) : 0.0f;
     if (!t.depth && box && k > kUpscaledMin && tap_box > 0) {
         stages.wide[stage] = k;
         stages.wide_box[stage] = tap_box;
@@ -3091,7 +3091,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     // stage textures, then the pixel shader made for them
     DrawTextures stages;
-    if (!BindStageTexturesAndTargets(s, stages)) return skip("no target");
+    if (!BindStageTexturesAndTargets(s, a, stages)) return skip("no target");
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));

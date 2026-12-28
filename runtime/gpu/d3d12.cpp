@@ -371,10 +371,10 @@ private:
                       Assembled& a);
     bool BindTargets(const State& s);
     void EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh);
-    bool BindStageTexturesAndTargets(const State& s, DrawTextures& stages);
-    ID3D12Resource* BindTexture(const State& s, int stage, DrawTextures& stages);
-    ID3D12Resource* BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
-                                      DrawTextures& stages);
+    bool BindStageTexturesAndTargets(const State& s, const Assembled& a, DrawTextures& stages);
+    ID3D12Resource* BindTexture(const State& s, const Assembled& a, int stage, DrawTextures& stages);
+    ID3D12Resource* BindTargetTexture(const State& s, const Assembled& a, int stage, const TextureDesc& d, Target& t,
+                                      bool box, DrawTextures& stages);
     ID3D12Resource* BindDepthBits(const TextureDesc& d, Target& z, int stage, DrawTextures& stages);
     // a texture drawn level by level: its level targets in one host texture, by level 0's address
     struct TargetMips {
@@ -1893,8 +1893,8 @@ ComPtr<ID3D12PipelineState> D3D12Backend::CreatePipeline(const PsoKey& k) {
     return pso;
 }
 
-ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
-                                                DrawTextures& stages) {
+ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, const Assembled& a, int stage, const TextureDesc& d,
+                                                Target& t, bool box, DrawTextures& stages) {
     TexInfo& info = stages.info[stage];
     D3D12_SHADER_RESOURCE_VIEW_DESC& sv = stages.sv[stage];
     if (&t == draw_ds_) return nullptr;
@@ -1909,7 +1909,7 @@ ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const
     info.kind = kTex2D;
     Target* rt = FindTarget(s.rt, false);
     float k = float(t.w) / (t.gw * stages.k[stage]);
-    float tap_box = rt && rt != &t ? TapBox(s, stage, t, *rt, guest_w_) : 0.0f;
+    float tap_box = rt && rt != &t ? TapBox(s, stage, t, *rt, guest_w_, a, d.linear) : 0.0f;
     if (!t.depth && box && k > kUpscaledMin && tap_box > 0) {
         stages.wide[stage] = k;
         stages.wide_box[stage] = tap_box;
@@ -2237,7 +2237,7 @@ void D3D12Backend::ReleasePackTextures() {
     pack_textures_.clear();
 }
 
-ID3D12Resource* D3D12Backend::BindTexture(const State& s, int stage, DrawTextures& stages) {
+ID3D12Resource* D3D12Backend::BindTexture(const State& s, const Assembled& a, int stage, DrawTextures& stages) {
     TexInfo& info = stages.info[stage];
     D3D12_SHADER_RESOURCE_VIEW_DESC& sv = stages.sv[stage];
     info = {};
@@ -2264,7 +2264,7 @@ ID3D12Resource* D3D12Backend::BindTexture(const State& s, int stage, DrawTexture
     // the memory holds whichever was written last
     bool colour = tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed;
     if (colour && !(z && z->written > tit->second.written)) {
-        return BindTargetTexture(s, stage, d, tit->second, box, stages);
+        return BindTargetTexture(s, a, stage, d, tit->second, box, stages);
     }
     if (z) return BindDepthBits(d, *z, stage, stages);
     return BindGuestTexture(s, stage, d, fi, stages);
@@ -2348,12 +2348,12 @@ void D3D12Backend::EnsureVertexShader(const State& s, const Assembled& a, DrawSh
     shader_src_[sh.vkey] = sh.vh;
 }
 
-bool D3D12Backend::BindStageTexturesAndTargets(const State& s, DrawTextures& stages) {
+bool D3D12Backend::BindStageTexturesAndTargets(const State& s, const Assembled& a, DrawTextures& stages) {
     draw_rt_ = bound_rt_;
     draw_ds_ = bound_ds_;
     {
         PerfScope perf_bind{g_perf.bind};
-        for (int i = 0; i < 4; i++) stages.res[i] = BindTexture(s, i, stages);
+        for (int i = 0; i < 4; i++) stages.res[i] = BindTexture(s, a, i, stages);
     }
     // textures may have recorded copies that unbound the targets or moved them out of their target states
     if (bound_rt_ != draw_rt_ || bound_ds_ != draw_ds_) return BindTargets(s);
@@ -2674,7 +2674,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
 
     // stage textures, then the pixel shader made for them
     DrawTextures stages;
-    if (!BindStageTexturesAndTargets(s, stages)) return skip("no target");
+    if (!BindStageTexturesAndTargets(s, a, stages)) return skip("no target");
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));
