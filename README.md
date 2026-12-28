@@ -12,6 +12,28 @@ This tool was originally created for porting [Tom Clancy's Splinter Cell: Double
 > [!NOTE]
 > This project does not include any game assets. You must provide the files from your own legally acquired copy of the game to install or build.
 
+## Fork Changes
+This fork of [TGP482/XboxXBERecomp](https://github.com/TGP482/XboxXBERecomp) adds the runtime fixes and tests below.
+
+### Direct3D 8 & GPU Rendering (D3D12 / D3D11 / Vulkan)
+- **Sharp 1:1 power-of-two sub-rect composites (#26, #27):** `TapBox` now checks the sampled vertex UV span (including declaration-only `Begin`/`End` fixed-function shaders) so 1:1 sub-rect copies from power-of-two Xbox render targets (such as 640×480 inside 1024×512) no longer trigger the 5×5 `spreadtap` shrink blur, while genuine downscales and glow/blur chains keep their filtering.
+- **Guest `D3DDevice_SetMaterial` readbacks (#25):** Mirrors the 68-byte material into the guest `CDevice` struct across all 19 XDK layouts (`3911`–`5849`) so unhooked `D3DDevice_GetMaterial` calls return valid lighting data.
+- **Pretransformed (`XYZRHW`) immediate-mode `Begin`/`End` draws (#24):** Preserves screen-space `XYZRHW` flags on immediate-mode declaration shaders instead of multiplying screen coordinates by the 3D WVP matrix.
+- **NV2A pushbuffer `InsertCallback` execution (#23):** Executes `0x1D8C` pushbuffer callbacks when the pushbuffer walker reaches them, preventing post-`Present` timeout stalls.
+- **Early XDK (`3911`/`3925`) embedded framebuffer headers (#22):** Populates embedded framebuffer `D3DSurface` headers and display dimensions in guest device memory so inlined `GetDisplayMode` and `D3DX8` texture creation succeed.
+- **Render targets, shadow maps, pushbuffers & palettes (#16, #18):** Allows binding a larger depth/stencil target with a smaller color target, reverses shadow-map border depth when reversed depth (`1 - z`) is active, executes device pushbuffer draws, and fixes `P8` palette handling and F3 depth capture.
+
+### Audio (DirectSound / XAudio2)
+- **Device & HDMI churn recovery (#21):** Reopens XAudio2 with `XAUDIO2_NO_VIRTUAL_AUDIO_CLIENT` and unregisters callbacks cleanly to prevent audio stalls on output device changes.
+- **Stream lifecycle fixes (#18):** Keeps DirectSound stream holds consistent across playback transitions.
+
+### Xbox Kernel & Filesystem
+- **`NtQueryDirectoryFile` wildcard & empty masks (#19):** Matches all entries for empty/NULL/`*.*` masks and standard DOS wildcards.
+- **Infinite delay timeouts (#20):** Keeps `INT64_MIN` `KeDelayExecutionThread` delays asleep cleanly until process exit without overflowing `ToDeadline`.
+
+### SDK Test Suite (#18–#27)
+- Adds a 15-test CTest suite under `tests/` covering `TapBox`, `SetMaterial` mirroring, immediate-mode `XYZRHW`, `InsertCallback`, XDK `3911` embedded surfaces, `NtQueryDirectoryFile`, and `ToDeadline`.
+
 ## Installation
 This tool is for making your own port. If you just want to play one, use the links above.
 
