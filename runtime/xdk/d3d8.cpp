@@ -32,6 +32,7 @@
 #include "xdk/d3d8.h"
 #include "xdk/frame_surfaces.h"
 #include "xdk/hle.h"
+#include "xdk/insert_callback.h"
 #include "xdk/layout.h"
 #include "xdk/push_exec.h"
 
@@ -678,10 +679,15 @@ HLE_STDCALL(D3D_SetFence, 1) {
 }
 HLE_STDCALL(D3D_KickOffAndWaitForIdle, 0) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+    FlushPush();
     if (g_backend) g_backend->Flush();
     return 0;
 }
-HLE_FASTCALL(CDevice_KickOff, 0) { return 0; }
+HLE_FASTCALL(CDevice_KickOff, 0) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    FlushPush();
+    return 0;
+}
 // (): BOOL, the GPU still runs commands. The library reads the FIFO and PGRAPH registers; the host runs what is pending
 HLE_STDCALL(D3DDevice_IsBusy, 0) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
@@ -2080,9 +2086,13 @@ void DrawPushArrays(uint32_t prim, uint32_t start, uint32_t count) {
     g_backend->Draw(g_state, prim, start, count, nullptr);
 }
 
+InsertCallbackPush g_insert_callback;
+
 struct DevicePushSink : PushSink {
     uint32_t Read(uint32_t va) const override { return R32(va); }
     void OnMethod(uint32_t m, uint32_t v) override {
+        if (m == kPushNop && IsInsertCallbackMethod(v) && g_backend) g_backend->Flush();
+        g_insert_callback.OnMethod(m, v);
         ApplyVisibilityMethod(m, v);
         if (ApplyConstant(m, v) || ApplyProgramStart(m, v) || ApplyImmediate(m, v)) return;
         if ((g_push_apply_simple || IsWalkableSimpleMethod(m)) && m >> 2 < g_state.simple.size()) SetSimple(m, v);
