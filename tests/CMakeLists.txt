@@ -15,6 +15,14 @@ add_executable(insert_callback_test
 target_include_directories(insert_callback_test PRIVATE ../runtime)
 target_compile_definitions(insert_callback_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 
+add_executable(immediate_xyzrhw_test
+    immediate_xyzrhw_test.cpp
+    ../runtime/gpu/vertex.cpp
+    ../runtime/kernel/memory.cpp
+    ../runtime/core/log.cpp)
+target_include_directories(immediate_xyzrhw_test PRIVATE ../runtime)
+target_compile_definitions(immediate_xyzrhw_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+
 add_executable(blend_factor_test blend_factor_test.cpp ../runtime/gpu/blend_factor.cpp)
 target_include_directories(blend_factor_test PRIVATE ../runtime)
 
@@ -70,6 +78,7 @@ target_compile_definitions(frame_surfaces_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 enable_testing()
 add_test(NAME pushbuffer_test COMMAND pushbuffer_test)
 add_test(NAME insert_callback_test COMMAND insert_callback_test)
+add_test(NAME immediate_xyzrhw_test COMMAND immediate_xyzrhw_test)
 add_test(NAME blend_factor_test COMMAND blend_factor_test)
 add_test(NAME bink_pace_test COMMAND bink_pace_test)
 add_test(NAME dsp_fx_test COMMAND dsp_fx_test)

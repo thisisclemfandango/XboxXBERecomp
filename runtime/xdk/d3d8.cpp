@@ -16,6 +16,7 @@
 #include <iterator>
 #include <map>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -32,6 +33,7 @@
 #include "xdk/d3d8.h"
 #include "xdk/frame_surfaces.h"
 #include "xdk/hle.h"
+#include "xdk/immediate.h"
 #include "xdk/insert_callback.h"
 #include "xdk/layout.h"
 #include "xdk/push_exec.h"
@@ -1552,6 +1554,8 @@ std::shared_ptr<gpu::VertexShader> KeptShader(gpu::VertexShader vs) {
     uint64_t key = gpu::Hash(vs.program.data(), vs.program.size() * 4);
     key = gpu::Hash(vs.inputs.data(), sizeof(vs.inputs), key);
     key = gpu::Hash(vs.stream_stride.data(), sizeof(vs.stream_stride), key);
+    uint32_t pretransformed = vs.pretransformed ? 1u : 0u;
+    key = gpu::Hash(&pretransformed, 4, key);
     auto& kept = g_selected[key];
     if (!kept) kept = std::make_shared<gpu::VertexShader>(std::move(vs));
     return kept;
@@ -1574,8 +1578,11 @@ std::shared_ptr<gpu::VertexShader> SelectedShader(uint32_t handle, uint32_t slot
 // the bound shader's program with SetVertexShaderInput's layout, looked up again when either changes
 std::shared_ptr<gpu::VertexShader> InputShader() {
     std::shared_ptr<gpu::VertexShader> bound = g_state.vs_handle & 1 ? g_state.vs : nullptr;
-    if (g_vertex_input.made && g_vertex_input.bound == bound) return g_vertex_input.made;
+    bool pretransformed = !bound && FvfPretransformed(g_state.vs_handle);
+    if (g_vertex_input.made && g_vertex_input.bound == bound && g_vertex_input.made->pretransformed == pretransformed)
+        return g_vertex_input.made;
     gpu::VertexShader vs = g_vertex_input.layout;
+    vs.pretransformed = pretransformed;
     if (bound) {
         vs.program = bound->program;
         vs.program_type = bound->program_type;
@@ -1896,7 +1903,7 @@ void EndPrimitive() {
         std::shared_ptr<gpu::VertexShader> from, vs;
     };
     // the render thread tells shaders apart by pointer: one object per program and slot set, the program kept alive
-    static std::map<std::pair<gpu::VertexShader*, uint32_t>, Made> made;
+    static std::map<std::tuple<gpu::VertexShader*, uint32_t, bool>, Made> made;
     static std::vector<float> packed;
     uint32_t prim = g_im_prim, count = uint32_t(g_im_vertices.size() / 64), handle = g_state.vs_handle;
     g_im_prim = 0;
@@ -1910,9 +1917,9 @@ void EndPrimitive() {
         if (gpu::g_calls) gpu::g_calls.Add("immediate draw prim %u left out, no vertices", prim);
         return;
     }
-    if (!(handle & 1) && (handle & 0xE) == 4) LOG_FIRST(1, "d3d: pretransformed immediate mode vertices are not supported");
     auto bound = g_state.vs, from = handle & 1 ? bound : nullptr;
-    Made& m = made[{from.get(), g_im_mask}];
+    bool pretransformed = FvfPretransformed(handle);
+    Made& m = made[{from.get(), g_im_mask, pretransformed}];
     if (!m.vs) {
         m.from = from;
         m.vs = std::make_shared<gpu::VertexShader>();
@@ -1920,16 +1927,9 @@ void EndPrimitive() {
             m.vs->program = from->program;
             m.vs->program_type = from->program_type;
         }
-        for (uint32_t s = 0; s < 16; s++)
-            if (g_im_mask >> s & 1) {
-                m.vs->inputs[s] = {0, m.vs->stream_stride[0], 0x42};
-                m.vs->stream_stride[0] += 16;
-            }
+        MakeImmediateLayout(*m.vs, g_im_mask, pretransformed);
     }
-    packed.clear();
-    for (uint32_t v = 0; v < count; v++)
-        for (uint32_t s = 0; s < 16; s++)
-            if (g_im_mask >> s & 1) packed.insert(packed.end(), &g_im_vertices[v * 64 + s * 4], &g_im_vertices[v * 64 + s * 4] + 4);
+    PackImmediateVertices(g_im_vertices.data(), count, g_im_mask, packed);
     g_state.vs = m.vs;
     g_state.vs_handle = handle | 1;
     DrawUp(prim, count, packed.data(), m.vs->stream_stride[0]);
@@ -1939,11 +1939,9 @@ void EndPrimitive() {
 
 // a begin/end or vertex data method opens, feeds or draws the immediate primitive; false for any other method
 bool ApplyImmediate(uint32_t m, uint32_t v) {
-    float f;
     float* a = g_im_attr;
-    bool last = true;  // the slot's last component
-    std::memcpy(&f, &v, 4);
-    if (m == 0x17FC) {  // begin/end, 0 ends
+    bool last = true;
+    if (m == kPushBeginEnd) {
         if (v) {
             g_im_prim = v;
             g_im_mask = 0;
@@ -1955,33 +1953,7 @@ bool ApplyImmediate(uint32_t m, uint32_t v) {
         return true;
     } else if (m == kInlineArray) {
         return true;
-    } else if (m >= 0x1880 && m < 0x1900) {  // 2 floats, z = 0 and w = 1
-        a += (m - 0x1880) / 8 * 4;
-        last = (m - 0x1880) / 4 & 1;
-        a[last] = f;
-        a[2] = 0;
-        a[3] = 1;
-    } else if (m >= 0x1900 && m < 0x1940) {  // 2 shorts as they are, z = 0 and w = 1
-        a += (m - 0x1900) / 4 * 4;
-        a[0] = float(int16_t(v));
-        a[1] = float(int16_t(v >> 16));
-        a[2] = 0;
-        a[3] = 1;
-    } else if (m >= 0x1940 && m < 0x1980) {  // 4 bytes
-        a += (m - 0x1940) / 4 * 4;
-        for (int c = 0; c < 4; c++) a[c] = (v >> c * 8 & 0xFF) / 255.0f;
-    } else if (m >= 0x1A00 && m < 0x1B00) {  // 4 floats
-        a += (m - 0x1A00) / 16 * 4;
-        last = ((m - 0x1A00) / 4 & 3) == 3;
-        a[(m - 0x1A00) / 4 & 3] = f;
-    } else if (m >= 0x1500 && m < 0x150C) {  // position, 3 floats and w = 1
-        last = m == 0x1508;
-        a[(m - 0x1500) / 4] = f;
-        a[3] = 1;
-    } else if (m >= 0x1518 && m < 0x1528) {  // position, 4 floats
-        last = m == 0x1524;
-        a[(m - 0x1518) / 4] = f;
-    } else {
+    } else if (!WriteImmediateAttribute(g_im_attr, m, v, a, last)) {
         return false;
     }
     if (!g_im_prim) return true;
