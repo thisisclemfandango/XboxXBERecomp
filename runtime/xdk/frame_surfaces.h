@@ -30,8 +30,25 @@ inline void WriteColorSurface(uint32_t hdr, uint32_t data_va, uint32_t fmt, uint
     kernel::W32(hdr + 20, 0);
 }
 
-inline void PlaceFrameSurfaces(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, const uint32_t*,
-                               uint32_t, uint32_t*) {}
+inline void PlaceFrameSurfaces(uint32_t device, uint32_t frame_surface, uint32_t display_w, uint32_t display_h,
+                               uint32_t w, uint32_t h, uint32_t fmt, const uint32_t* data_va, uint32_t count,
+                               uint32_t* buffers) {
+    if (frame_surface == kUnknownLayout || !count) return;
+    bool used[kEmbeddedSurfaceSlots]{};
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t slot = EmbeddedSlot(i);
+        uint32_t hdr = EmbeddedSurface(device, frame_surface, slot);
+        WriteColorSurface(hdr, data_va[i], fmt, w, h);
+        buffers[i] = hdr;
+        if (slot < kEmbeddedSurfaceSlots) used[slot] = true;
+    }
+    uint32_t fill = data_va[count > 1 ? 1 : 0];
+    for (uint32_t slot = 0; slot < kEmbeddedSurfaceSlots; slot++) {
+        if (!used[slot]) WriteColorSurface(EmbeddedSurface(device, frame_surface, slot), fill, fmt, w, h);
+    }
+    if (display_w != kUnknownLayout) kernel::W32(device + display_w, w);
+    if (display_h != kUnknownLayout) kernel::W32(device + display_h, h);
+}
 
 inline void RotateSurfaceMemory(uint32_t* buffers, uint32_t count) {
     if (count < 2) return;

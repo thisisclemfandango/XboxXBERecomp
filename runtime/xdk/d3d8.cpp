@@ -30,6 +30,7 @@
 #include "gpu/vertex.h"
 #include "xdk/bink_pace.h"
 #include "xdk/d3d8.h"
+#include "xdk/frame_surfaces.h"
 #include "xdk/hle.h"
 #include "xdk/layout.h"
 #include "xdk/push_exec.h"
@@ -208,6 +209,7 @@ std::unordered_map<uint32_t, std::shared_ptr<gpu::VertexShader>> g_vs;
 std::unordered_map<uint32_t, std::shared_ptr<gpu::PixelShader>> g_ps;
 std::array<uint32_t, 3> g_buffers{};  // front, back surfaces
 uint32_t g_buffer_count = 2;
+uint32_t g_color_va[3]{};
 uint32_t g_depth = 0;
 // the console's frame buffers are the multisample factor times the asked size, and after SetBackBufferScale it draws
 // to only their top-left part; CopyRects blits those pixels as they lie
@@ -435,12 +437,23 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
     // surfaces of the same shape are kept: a title wraps their memory in textures of its own across a Reset
     static std::array<uint32_t, 5> made{};
     std::array<uint32_t, 5> asked{w, h, color_fmt, std::min<uint32_t>(count + 1, 3), zf};
+    bool embedded = XDK_CDevice_FrameSurface != xdk::kUnknown;
     if (asked != made) {
         made = asked;
         g_buffer_count = asked[3];
-        for (uint32_t i = 0; i < g_buffer_count; i++) g_buffers[i] = NewSurface(w, h, color_fmt, 4);
+        for (uint32_t i = 0; i < g_buffer_count; i++) {
+            if (embedded) {
+                uint32_t pitch = (w * 4 + 63) & ~63u;
+                g_color_va[i] = mem::AllocContiguous(pitch * h, 0, 0xFFFFFFFF, 0x1000);
+            } else {
+                g_buffers[i] = NewSurface(w, h, color_fmt, 4);
+            }
+        }
         g_depth = zf ? NewSurface(w, h, zf, zf == 0x30 || zf == 0x31 ? 2 : 4) : 0;  // 0x30 LIN_D16, 0x31 LIN_F16
     }
+    if (embedded)
+        PlaceFrameSurfaces(kDevice, XDK_CDevice_FrameSurface, XDK_CDevice_DisplayWidth, XDK_CDevice_DisplayHeight, w, h,
+                           color_fmt, g_color_va, g_buffer_count, g_buffers.data());
     if (!g_backend) {
         app::Renderer renderer = gpu::Renderer(app::Get().renderer);
         // the threaded backend keeps the size for a renderer swapped in later
@@ -460,7 +473,6 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
     g_state.viewport = {0, 0, w, h, 0.0f, 1.0f};
     SetDev(kDevRenderTarget, g_buffers[1]);
     SetDev(kDevDepth, g_depth);
-    // XDK 3911 keeps the surfaces inside the device, with no pointers to them
     if (kDevBackBuffer != xdk::kUnknown) SetDev(kDevBackBuffer, g_buffers[1]);
     if (kDevFrontBuffer != xdk::kUnknown) SetDev(kDevFrontBuffer, g_buffers[1]);
     float one = 1.0f, zs = g_depth && (R32(g_depth + 12) >> 8 & 0xFF) == 0x30 ? 65535.0f : 16777215.0f;
@@ -975,13 +987,7 @@ static uint32_t SwapFrame() {
     if (g_backend) g_backend->Present(SurfaceOf(g_overlay_on ? g_overlay : g_buffers[1]));
     app::Pace(TitleRate());
     // like the XDK, the surfaces stay put and their memory rotates: titles keep back buffer pointers and copy its data
-    uint32_t last = g_buffers[g_buffer_count - 1], data = R32(last + 4), lk = R32(last + 8);
-    for (uint32_t i = g_buffer_count - 1; i > 0; i--) {
-        W32(g_buffers[i] + 4, R32(g_buffers[i - 1] + 4));
-        W32(g_buffers[i] + 8, R32(g_buffers[i - 1] + 8));
-    }
-    W32(g_buffers[0] + 4, data);
-    W32(g_buffers[0] + 8, lk);
+    RotateSurfaceMemory(g_buffers.data(), g_buffer_count);
     g_state.rt = SurfaceOf(Dev(kDevRenderTarget));
     uint32_t n = Dev(kDevSwapCount) + 1;
     SetDev(kDevSwapCount, n);
