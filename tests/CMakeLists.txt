@@ -6,6 +6,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_executable(pushbuffer_test pushbuffer_test.cpp ../runtime/xdk/push_exec.cpp)
 target_include_directories(pushbuffer_test PRIVATE ../runtime)
 
+add_executable(insert_callback_test
+    insert_callback_test.cpp
+    ../runtime/xdk/insert_callback.cpp
+    ../runtime/xdk/push_exec.cpp
+    ../runtime/kernel/memory.cpp
+    ../runtime/core/log.cpp)
+target_include_directories(insert_callback_test PRIVATE ../runtime)
+target_compile_definitions(insert_callback_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+
 add_executable(blend_factor_test blend_factor_test.cpp ../runtime/gpu/blend_factor.cpp)
 target_include_directories(blend_factor_test PRIVATE ../runtime)
 
@@ -60,6 +69,7 @@ target_compile_definitions(frame_surfaces_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 
 enable_testing()
 add_test(NAME pushbuffer_test COMMAND pushbuffer_test)
+add_test(NAME insert_callback_test COMMAND insert_callback_test)
 add_test(NAME blend_factor_test COMMAND blend_factor_test)
 add_test(NAME bink_pace_test COMMAND bink_pace_test)
 add_test(NAME dsp_fx_test COMMAND dsp_fx_test)
