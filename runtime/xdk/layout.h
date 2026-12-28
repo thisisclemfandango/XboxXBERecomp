@@ -96,6 +96,15 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_CDevice_FrontBuffer
 #define XDK_CDevice_FrontBuffer 0xFFFFFFFFu
 #endif
+#ifndef XDK_CDevice_FrameSurface
+#define XDK_CDevice_FrameSurface 0xFFFFFFFFu
+#endif
+#ifndef XDK_CDevice_DisplayWidth
+#define XDK_CDevice_DisplayWidth 0xFFFFFFFFu
+#endif
+#ifndef XDK_CDevice_DisplayHeight
+#define XDK_CDevice_DisplayHeight 0xFFFFFFFFu
+#endif
 #ifndef XDK_CDevice_SwapCount
 #define XDK_CDevice_SwapCount 0xFFFFFFFFu
 #endif
